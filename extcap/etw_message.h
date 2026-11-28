@@ -15,14 +15,20 @@
 #include <glib.h>
 
 #include <windows.h>
-#include <SDKDDKVer.h>
+#include <sdkddkver.h>
 #include <strsafe.h>
 #include <evntcons.h>
 #include <tdh.h>
 #include <stdlib.h>
+#include <winsock2.h>
 #include <ws2def.h>
 #include <ws2ipdef.h>
 
+#include "etw_compat.h"
+
+
+/* Number of events processed so far. Defined in etw_message.c. */
+extern ULONGLONG g_num_events;
 
 #define MAX_LOG_LINE_LENGTH 1024
 #define MAX_KEY_LENGTH 64
