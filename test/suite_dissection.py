@@ -5481,6 +5481,81 @@ class TestDissectTns:
             ['4', '', '', '0', '', '0', ''],
         ], rows
 
+    def test_tns_thin_10g(self, cmd_tshark, capture_file, test_env):
+        '''A thin client's execute to a 10.2 server has none of the
+        fields an 11g one reads between the define count and the SQL. A
+        CLOB or BLOB bind's descriptor there ends at its max size, as any
+        other's does.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_thin_10g.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'frame.number >= 4 && frame.number <= 5',
+            '-T', 'fields',
+            '-e', 'tns.data.field_version',
+            '-e', 'tns.data_all8.sql',
+            '-e', 'tns.data_all8.bind_count',
+            '-e', 'tns.data_col.type',
+            '-e', 'tns.data_col.max_length',
+            '-e', 'tns.data_bind.value',
+            '-e', '_ws.malformed',
+        ), encoding='utf-8', env=test_env)
+        rows = [r.split('\t') for r in stdout.rstrip('\n').splitlines()]
+        # Each LOB bind's value is its 40-byte locator behind its lengths.
+        rows = [r[:5] + [','.join(v if len(v) < 8 else str(len(v) // 2) for v in r[5].split(','))] + r[6:]
+                for r in rows]
+        assert rows == [
+            ['4', 'INSERT INTO LOB_TEST_TAB6 (id, c, b) VALUES (:1 , :2 , :3 )', '3',
+             '2,112,113', '22,4000,4000', 'c102,43,43', ''],
+            ['4', 'BEGIN SELECT c, b INTO :1 , :2  FROM LOB_TEST_TAB6 WHERE id = 1; END;', '2',
+             '112,113', '4000,4000', '00,00', ''],
+        ], rows
+
+    def test_tns_end_to_end_10g(self, cmd_tshark, capture_file, test_env):
+        '''Below 12.1 the end-to-end attributes piggyback has no dbop
+        slot, and each value is its bytes alone.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_thin_10g.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'frame.number >= 6',
+            '-T', 'fields',
+            '-e', 'tns.data_piggyback.e2e_flags',
+            '-e', 'tns.data_piggyback.client_id',
+            '-e', 'tns.data_piggyback.module',
+            '-e', 'tns.data_piggyback.action',
+            '-e', '_ws.malformed',
+        ), encoding='utf-8', env=test_env)
+        rows = [r.split('\t') for r in stdout.rstrip('\n').splitlines()]
+        assert rows == [
+            ['0x00000079', 'CLNT_ID', 'MODULE', 'ACTION', ''],
+            ['0x00000041', '', '', '', ''],
+        ], rows
+
+    def test_tns_lobops_10g(self, cmd_tshark, capture_file, test_env):
+        '''A thin client's CREATE_TEMP to a 10.2 server sends an SCN slot
+        and an amount, and its reply echoes both, with no flag byte; its
+        WRITE sends the amount ahead of the data.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_lobops_10g.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'frame.number >= 4',
+            '-T', 'fields',
+            '-e', 'tns.data_lob.op',
+            '-e', 'tns.data_lob.type',
+            '-e', 'tns.data_lob.charset',
+            '-e', 'tns.data_lob.amount',
+            '-e', 'tns.data_lob.data',
+            '-e', 'tns.data_oer.err_code',
+            '-e', '_ws.malformed',
+        ), encoding='utf-8', env=test_env)
+        rows = [r.split('\t') for r in stdout.rstrip('\n').splitlines()]
+        assert rows == [
+            ['0x00000110', '112', '873', '10', '', '', ''],
+            ['', '', '873', '1', '', '0', ''],
+            ['0x00000110', '113', '1', '10', '', '', ''],
+            ['', '', '1', '1', '', '0', ''],
+            ['0x00000040', '', '', '3', '00580059005a', '', ''],
+        ], rows
+
     def test_tns_oci_describe(self, cmd_tshark, capture_file, test_env):
         '''The describe of a query's columns, as an OCI client gets it,
         from a 10g server without the uds flags 11g adds to each column.'''
@@ -10602,6 +10677,29 @@ class TestDissectAx25Link:
         assert f[7] == ['8', '0', '']
         assert f[8] == ['8', '0', '']       # not decisive
         assert f[10] == ['128', '2', '9']   # SABME, UA not captured
+
+    def test_ax25_stream_modulo_decode_as(self, cmd_tshark, capture_file, test_env):
+        '''Decode As sets the modulo of a stream that starts without one,
+        keyed by stream index and the UTC time of its first frame. A
+        decisive S frame or a SABM(E) still takes over, and a key whose
+        time doesn't match (an entry left from another file) does nothing.'''
+        def run(*entries):
+            opts = []
+            for entry in entries:
+                opts += ['-d', 'ax25.stream_modulo==' + entry]
+            return self.run_fields(cmd_tshark, capture_file, test_env, 'ax25_midsession.pcap.gz',
+                                   'ax25.stream.key', 'ax25.modulo', 'ax25.modulo.source',
+                                   'ax25.modulo.frame', opts=opts)
+        f = run('1@2023-11-14T22:13:23.000000Z,ax25.mod128',
+                '3@2023-11-14T22:13:27.000000Z,ax25.mod128',
+                '4@2023-11-14T22:13:29.000000Z,ax25.mod8')
+        assert f[3] == ['1@2023-11-14T22:13:23.000000Z', '128', '5', '3']
+        assert f[4] == ['1@2023-11-14T22:13:23.000000Z', '128', '1', '4']  # S frame takes over
+        assert f[7] == ['3@2023-11-14T22:13:27.000000Z', '128', '5', '7']
+        assert f[8] == ['3@2023-11-14T22:13:27.000000Z', '128', '5', '7']
+        assert f[10] == ['4@2023-11-14T22:13:29.000000Z', '128', '2', '9']  # SABME wins
+        f = run('3@2023-11-14T22:13:28.000000Z,ax25.mod128')
+        assert f[7] == ['3@2023-11-14T22:13:27.000000Z', '8', '0', '']
 
         def m(dfilter):
             return self.matching(cmd_tshark, capture_file, test_env, 'ax25_midsession.pcap.gz', dfilter)
@@ -28964,6 +29062,36 @@ class TestDissectCip:
                 ), encoding='utf-8', env=test_env)
             assert stdout.splitlines() == expected
 
+    def test_cip_fwdopen_state(self, cmd_tshark, capture_file, test_env):
+        '''A null Forward Open request, its success response and an error
+        response with the same sender context: the error response must not
+        take the connection information from the success response, so the
+        "[Null]" marker stays in the Info column of frames 1 and 2 and the
+        output of one and two passes is the same. A Find Next Object
+        Instance response lists three two-byte instances.'''
+        outputs = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cip_fwdopen_state.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.col.info',
+                    '-ecip.find_next_object.instance', '-ecip.cm.ext_status',
+                ), encoding='utf-8', env=test_env)
+            outputs.append(stdout)
+            assert stdout.splitlines() == [
+                '1\tConnection Manager - Forward Open (Message Router) [Null]\t\t',
+                '2\tSuccess: Connection Manager - Forward Open (Message Router) [Null]\t\t',
+                '3\tConnection failure: Connection Manager - Forward Open (Message Router)\t\t0x0100',
+                '4\tClass (0x64) - Find Next Object Instance\t\t',
+                '5\tSuccess: Class (0x64) - Find Next Object Instance\t257,514,771\t',
+            ]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cip_fwdopen_state.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= warning',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
+        assert outputs[0] == outputs[1]
+
 
 class TestDissectCipMotion:
     def test_cipmotion_protocols(self, cmd_tshark, capture_file, test_env):
@@ -29482,6 +29610,42 @@ class TestDissectCiscoFpMim:
                 f'10\t0xa82cad10\t{status}\t\t40010',
                 f'11\t0x497824ed\t{status}\t\t40011',
             ]
+
+
+    def test_cfp_nesting(self, cmd_tshark, capture_file, test_env):
+        '''A FabricPath frame that carries 100 nested FabricPath headers
+        decodes in full with the default tree depth, and stops with the
+        cfp.too_deep expert info when the maximum tree depth is lowered to
+        100 (Cisco FabricPath: Bound nesting and handle frames shorter than
+        the FCS); there is no "Dissector bug" and one and two passes agree.
+        The frame with three levels decodes down to UDP.'''
+        for depth, too_deep in (((), []), (('-o', 'gui.max_tree_depth:100'), ['1'])):
+            outputs = []
+            for passes in ((), ('-2',)):
+                stdout = subprocess.check_output((cmd_tshark, *depth, *passes,
+                        '-r', capture_file('cisco_fp_mim_nesting.pcap.gz'),
+                        '-Y', 'cfp.too_deep',
+                        '-Tfields', '-eframe.number',
+                    ), encoding='utf-8', env=test_env)
+                assert stdout.split() == too_deep
+                stdout = subprocess.check_output((cmd_tshark, *depth, *passes,
+                        '-r', capture_file('cisco_fp_mim_nesting.pcap.gz'),
+                        '-Y', '_ws.malformed || _ws.expert.severity >= error || _ws.expert.message contains "bug"',
+                        '-Tfields', '-eframe.number',
+                    ), encoding='utf-8', env=test_env)
+                assert count_output(stdout) == 0
+                outputs.append(subprocess.check_output((cmd_tshark, *depth, *passes,
+                        '-r', capture_file('cisco_fp_mim_nesting.pcap.gz'),
+                        '-Tfields', '-eframe.number', '-eframe.protocols',
+                        '-ecfp.ttl', '-e_ws.col.protocol',
+                    ), encoding='utf-8', env=test_env))
+            assert outputs[0] == outputs[1]
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('cisco_fp_mim_nesting.pcap.gz'),
+                '-Y', 'frame.number == 2',
+                '-Tfields', '-eframe.protocols',
+            ), encoding='utf-8', env=test_env)
+        assert stdout.split() == ['eth:cfp:eth:cfp:eth:cfp:eth:ethertype:ip:udp:discard']
 
 
 class TestDissectCiscoMarker:
@@ -30100,7 +30264,10 @@ class TestDissectCitp:
 
     def test_citp_caex_fixtures(self, cmd_tshark, capture_file, test_env):
         '''The CAEX fixture messages: console identifiers, every fixture
-        identifier type, and the fields of Fixture List V2.'''
+        identifier type, and the fields of Fixture List V2 and Fixture
+        Modify V2 (the names and identifiers of the list, the 16-bit changed
+        fields mask of the modify; CITP: Fix subtree index, CAEX V2, StFr
+        fragments and strings).'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('citp_coverage.pcap.gz'),
                 '-Y', 'citp.caex.show.fixture.console_identifier',
@@ -30115,7 +30282,7 @@ class TestDissectCitp:
         assert stdout.splitlines() == [
             '48\t0x00000065,0x00000066\t5,0,1,2,3,4\t0x4d50\t0x0102\t0x0102030405060708'
             '\t03020100-0504-0706-0809-0a0b0c0d0e0f\t23222120-2524-2726-2829-2a2b2c2d2e2f',
-            '50\t0x000000c9\t\t\t\t\t\t',
+            '50\t0x000000c9\t0\t\t0x4d50\t\t\t',
             '51\t0x00000065,0x00000066,0x00000067\t\t\t\t\t\t',
             '52\t0x000000c9\t\t\t\t\t\t',
             '53\t0x00000065,0x00000066\t\t\t\t\t\t',
@@ -30125,12 +30292,14 @@ class TestDissectCitp:
         ]
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('citp_coverage.pcap.gz'),
-                '-Y', 'frame.number == 50',
-                '-Tfields', '-ecitp.caex.show.fixture.universe',
+                '-Y', 'frame.number == 50 || frame.number == 52',
+                '-Tfields', '-eframe.number', '-ecitp.caex.show.fixture.universe',
                 '-ecitp.caex.show.fixture.purpose', '-ecitp.caex.show.fixture.focus',
                 '-ecitp.caex.show.fixture.external_id',
+                '-ecitp.caex.show.fixture.manufacturer_name',
             ), encoding='utf-8', env=test_env)
-        assert stdout.splitlines() == ['1000\tWash\tCentre\tEXT-201']
+        assert stdout.splitlines() == ['50\t1000\tWash\tCentre\tEXT-201\tMartin',
+                                       '52\t1000\tWash\tCentre\tEXT-201\t']
 
     def test_citp_finf_names(self, cmd_tshark, capture_file, test_env):
         '''The newline separated filter and gobo names of FINF Frames.'''
@@ -30225,6 +30394,27 @@ class TestDissectCl3:
             '99' + '00' * 41,
             b'unknown subprotocol payload'.hex(),
         ]
+
+
+    def test_cl3_header_length(self, cmd_tshark, capture_file, test_env):
+        '''A header length of 60 octets in a 14 octet frame (version 2 and
+        version 1) and a header length of zero are reported with the
+        cl3.badheaderlen expert info and nothing more is dissected (CL3:
+        Validate the header length before using it); the good frame has
+        its 12 octet payload. One and two passes agree.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cl3_header_length.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-ecl3.version', '-ecl3.headerlen',
+                    '-e_ws.expert.message',
+                    '-ecl3.subprotocol', '-ecl3.payload', '-eframe.protocols',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\t2\t60\tBad Header Length\t\t\teth:ethertype:cl3',
+                '2\t1\t60\tBad Header Length\t\t\teth:ethertype:cl3',
+                '3\t1\t0\tBad Header Length\t\t\teth:ethertype:cl3',
+                '4\t1\t4\t\t0x1234\t' + '11' * 10 + '\teth:ethertype:cl3',
+            ]
 
 
 class TestDissectCl3dcw:
@@ -30404,6 +30594,22 @@ class TestDissectClassicstun:
                 '-Tfields', '-eframe.number',
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == ['25']
+
+
+    def test_classicstun_late_request(self, cmd_tshark, capture_file, test_env):
+        '''A response that comes before a request with the same
+        transaction ID is not matched to that later request, in one pass
+        and in two (Classic STUN: Fix offset width and responses to later
+        requests); the normal pair is matched.'''
+        for passes, expected in (
+                ((), ['1\t\t\t', '2\t\t\t', '3\t\t\t', '4\t\t3\t1.000000000']),
+                (('-2',), ['1\t\t\t', '2\t\t\t', '3\t4\t\t', '4\t\t3\t1.000000000'])):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('classicstun_late_request.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-eclassicstun.response_in',
+                    '-eclassicstun.response_to', '-eclassicstun.time',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == expected
 
 
 class TestDissectClearcase:
@@ -30850,6 +31056,36 @@ class TestDissectCmip:
         assert lines[1][1] == '7'
         assert lines[1][2] == ''
         assert lines[1][3] != ''
+
+    def test_cmip_tcap(self, cmd_tshark, capture_file, test_env):
+        '''Six TCAP Begin messages (Exported PDU): CMIP is reached through
+        the application context name 2.9.0.0.2 (frames 1, 2, 3, 5 and 6) and
+        RTSE through 2.5.9.5 (frame 4) or through an attribute id inside CMIP
+        (frame 3). TCAP no longer passes its private data to them (commit
+        "TCAP: Pass the TCAP data only to the dissectors that use it"), so the
+        protocol chains are unchanged and the expert messages come from the
+        encoded bytes only. Frame 5 has a global-form opcode and frame 6
+        attributes with global-form and local-form ids: with the state reset
+        per PDU (commit "CMIP: Do not reuse the attribute id and the opcode
+        of earlier data") one and two passes give the same result.'''
+        results = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cmip_tcap.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-eframe.protocols',
+                    '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            results.append(stdout)
+        assert results[0] == results[1]
+        lines = [l.split('\t') for l in results[0].splitlines()]
+        assert [l[1] for l in lines] == [
+            'exported_pdu:tcap:cmip', 'exported_pdu:tcap:cmip',
+            'exported_pdu:tcap:cmip:rtse', 'exported_pdu:tcap:rtse',
+            'exported_pdu:tcap:cmip', 'exported_pdu:tcap:cmip']
+        assert lines[0][2] == ''
+        assert 'Unknown RTSE PDU' in lines[2][2]
+        assert 'Unknown RTSE PDU' in lines[3][2]
+        assert 'known sequence definition' in lines[4][2]
 
 
 class TestDissectCmp:
@@ -31752,6 +31988,36 @@ class TestDissectCoap:
         ]
 
 
+    def test_coap_decoding(self, cmd_tshark, capture_file, test_env):
+        '''coap_decoding.pcap.gz: a response that precedes its request
+        (frames 1 and 2) is not linked to it, and the result is the same in
+        one and two passes (the state of the first pass stays); the
+        Size2 option 1024 shows its value (masked to 3 bits before the fix);
+        Content-Format 18 reaches the COSE dissector, which decodes the
+        COSE_Sign1 payload (frame 4).'''
+        results = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('coap_decoding.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-ecoap.response_in',
+                    '-ecoap.response_to', '-ecoap.opt.size2',
+                    '-ecose.msg.payload',
+                ), encoding='utf-8', env=test_env)
+            results.append(stdout)
+        assert results[0] == results[1]
+        assert results[0].splitlines() == [
+            '1\t\t\t\t',
+            '2\t\t\t\t',
+            '3\t\t\t1024\t',
+            '4\t\t\t\tab',
+        ]
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('coap_decoding.pcap.gz'),
+                '-Y', '_ws.expert.severity >= warning',
+            ), encoding='utf-8', env=test_env)
+        assert stdout == ''
+
+
 class TestDissectCoapEap:
     def test_coap_eap_protocols(self, cmd_tshark, capture_file, test_env):
         '''The frame counts per protocol, and no malformed packets or expert
@@ -31997,7 +32263,9 @@ class TestDissectCola:
 
     def test_cola_binary_scan_data(self, cmd_tshark, capture_file, test_env):
         '''Binary scan data with every optional block, in an answer, a
-        notification and an answer reassembled from three segments.'''
+        notification and an answer reassembled from three segments.
+        The layer angle is a big-endian int16 (16; it was read as four
+        hexadecimal characters before the fix).'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('cola_coverage.pcap.gz'),
                 '-Y', 'sick_cola.scan_data.version && sick_cola.binary.magic_number',
@@ -32308,6 +32576,21 @@ class TestDissectCommunityIdCoverage:
             '47\t99\t1:qo9ZnHKd7rxCPSh5JqG7GenNLoI=',
         ]
 
+    def test_communityid_ipv6_ip_only(self, cmd_tshark, capture_file, test_env):
+        '''communityid_ipv6.pcap.gz: an ESP flow (IP protocol 50, no ports)
+        over IPv4 (frame 1) and over IPv6 (frame 2) gets a hash in one and
+        two passes (the IPv6 flow got none before the fix).'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '--enable-protocol', 'communityid',
+                    '-r', capture_file('communityid_ipv6.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-ecommunityid.hash',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\t1:1Pi0i107PPs72n4uQ5aFS5GetRY=',
+                '2\t1:JIAyWiD7dl1e74CJAdetAUPF/To=',
+            ]
+
 
 class TestDissectComponentStatus:
     def test_componentstatus_protocols(self, cmd_tshark, capture_file, test_env):
@@ -32371,22 +32654,24 @@ class TestDissectComponentStatus:
                     or 'Workload: %s,00%%' % workload in stdout)
 
     def test_componentstatus_stat(self, cmd_tshark, capture_file, test_env):
-        '''The share columns of the statistics are decimals, and a bytes
-        share of messages whose lengths are all 0 is 0 (the reproducers of
-        "ComponentStatus: Show the share columns of the statistics as
-        decimals").'''
+        '''The share columns of the statistics are decimals (the
+        reproducers of "ComponentStatus: Show the share columns of the
+        statistics as decimals"), and the bytes are the size of the
+        dissected messages, not the length field of the first report,
+        which is 0 ("Component Status: Count the actual message size in
+        the tap").'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('componentstatus_coverage.pcap.gz'),
                 '-q', '-z', 'componentstatusprotocol,stat',
             ), encoding='utf-8', env=test_env)
-        assert ('ComponentStatus Report    |9 |100.000 % |2623 |100.000 % |' in stdout
-                or 'ComponentStatus Report    |9 |100,000 % |2623 |100,000 % |' in stdout)
+        assert ('ComponentStatus Report    |9 |100.000 % |2927 |100.000 % |' in stdout
+                or 'ComponentStatus Report    |9 |100,000 % |2927 |100,000 % |' in stdout)
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('componentstatus_coverage.pcap.gz'),
                 '-q', '-z', 'componentstatusprotocol,stat,frame.number==1',
             ), encoding='utf-8', env=test_env)
-        assert ('ComponentStatus Report    |1 |100.000 % |0 |0.000 % |' in stdout
-                or 'ComponentStatus Report    |1 |100,000 % |0 |0,000 % |' in stdout)
+        assert ('ComponentStatus Report    |1 |100.000 % |312 |100.000 % |' in stdout
+                or 'ComponentStatus Report    |1 |100,000 % |312 |100,000 % |' in stdout)
 
 
 class TestDissectCops:
@@ -32582,6 +32867,33 @@ class TestDissectCops:
                 '-Tfields', '-eframe.number',
             ), encoding='utf-8', env=test_env)
         assert count_output(stdout) == 0
+
+    def test_cops_matching_bounded(self, cmd_tshark, capture_file, test_env):
+        '''Requests with a null handle pile up in one list: a response
+        only looks at the most recent 256 of them, so a CAT whose OPN
+        (frame 5) is followed by 300 KAs is not matched (frame 8; it
+        matched before "COPS: Stop request/response matching from being
+        quadratic"). The other requests and responses are matched by
+        handle, and a REQ and a DEC with a null handle are not. The links
+        are generated on the second pass and are the same however often
+        the frames are dissected.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cops_matching.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
+        stdout = subprocess.check_output((cmd_tshark, '-2',
+                '-r', capture_file('cops_matching.pcap.gz'),
+                '-Y', 'cops.response_in || cops.response_to',
+                '-Tfields', '-eframe.number', '-ecops.response_in',
+                '-ecops.response_to',
+            ), encoding='utf-8', env=test_env)
+        assert stdout.splitlines() == [
+            '1\t2\t', '2\t\t1', '3\t4\t', '4\t\t3', '6\t9\t',
+            '9\t\t6', '10\t11\t', '11\t\t10',
+        ]
 
 
 TOTEMNET_KEYS = ('-o', 'corosync_totemnet.private_keys:wrongkey;secret;other key')
@@ -33085,6 +33397,40 @@ class TestDissectCosem:
             '[2] Structure',
         ]
 
+    def test_cosem_compact_array_bounds(self, cmd_tshark, capture_file, test_env):
+        '''Three APDUs on UDP port 4059. Frame 1 is a compact array of two
+        long-unsigned values whose description (0x12) is now used for the
+        decoding (commit "COSEM: Bound the work done for a compact array"):
+        two Long Unsigned elements 1 and 2. Frame 2 is a compact array of 150
+        content octets whose description is a structure of 100 nulls and an
+        unsigned: the decoding stops after a few elements with
+        dlms.compact_array.budget (the work is bounded by the contents
+        length, not 150 elements times 101 members).
+        Frame 3 is an AARQ nested 20 levels in user-information, which stops
+        with dlms.aarq_nesting (commit "COSEM: Fix AARQ nesting, block offsets
+        and the dedicated key length"). One and two passes agree.'''
+        import re
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cosem_compact_array.pcap.gz'),
+                    '-Y', 'frame.number <= 2', '-V',
+                ), encoding='utf-8', env=test_env)
+            assert 'Compact Array (2 elements)' in stdout
+            assert 'Long Unsigned: 1' in stdout
+            assert 'Long Unsigned: 2' in stdout
+            counts = [int(n) for n in re.findall(r'Compact Array \((\d+) elements\)', stdout)]
+            assert len(counts) == 2
+            assert 0 < counts[1] < 40
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cosem_compact_array.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
+                    '-e_ws.expert.severity',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\t\t',
+                '2\tCompact array decoding stopped: too many members for the contents length\t6291456',
+                '3\tToo many nested AARQ/AARE user-information APDUs\t8388608']
+
 
 class TestDissectCoseventcomm:
     def test_coseventcomm_protocols(self, cmd_tshark, capture_file, test_env):
@@ -33317,6 +33663,24 @@ class TestDissectCosine:
         assert lengths['17'] == ['0', '0']
 
 
+    def test_cosine_exported_pdu(self, cmd_tshark, capture_file, test_env):
+        '''The cosine dissector reached through Exported PDU, after an ERF
+        record whose pseudo-header bytes are all non-zero, shows only the
+        protocol item and the data, without the fields of the CoSine
+        pseudo-header and without any expert info (CoSine: Use the
+        pseudo-header only for CoSine records); one and two passes agree.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cosine_exported_pdu.pcapng.gz'),
+                    '-Y', 'frame.number == 2',
+                    '-Tfields', '-eframe.protocols', '-e_ws.col.info',
+                    '-e_ws.expert.message', '-ecosine.pro', '-ecosine.off',
+                    '-ecosine.pri', '-ecosine.rm', '-ecosine.err',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                'exported_pdu:cosine:data\tCoSine IPNOS L2 debug output\t\t\t\t\t\t']
+
+
 class TestDissectCosnaming:
     def test_cosnaming_protocols(self, cmd_tshark, capture_file, test_env):
         '''Every frame is GIOP; all but the replies GIOP decodes itself or
@@ -33528,6 +33892,49 @@ class TestDissectCouchbase:
             '322\t50001 → 11210 [PSH, ACK] Seq=1 Ack=1 Win=65535 Len=18',
         ]
 
+    def test_couchbase_flex_frames(self, cmd_tshark, capture_file, test_env):
+        '''Flexible framing extras and XATTR lengths that do not fit
+        (couchbase_flex_frames.pcap.gz, one PDU per connection), from
+        "Couchbase: Fix length handling in flexible frames, XATTRs and
+        LEB128". Frames 1-3 have a flex frame or header longer than the
+        extras (the unsigned remaining count wrapped before the fix), frame
+        4 an escaped id frame (id 16) followed by a plain one (id 2),
+        frame 5 an escaped length (16), frame 6 the reserved 0xFF
+        tag, frames 7 and 8 an XATTR length and a pair length that do not
+        fit; frame 9 is a valid XATTR section. Run with -2 as well.'''
+        expected = [
+            ['1', 'Flexible frame is longer than the remaining extras'],
+            ['2', 'Flexible frame header is longer than the remaining extras'],
+            ['3', 'Flexible frame header is longer than the remaining extras'],
+            ['4', 'FlexFrame: no dissector function for 16,'
+                  'FlexFrame: DCP Stream ID with illegal length 1'],
+            ['5', 'FlexFrame: Durability with illegal length 16'],
+            ['6', 'Cannot decode 0xFF id/len byte'],
+            ['7', 'XATTR length is longer than the value'],
+            ['8', 'XATTR pair is longer than the XATTR section'],
+        ]
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('couchbase_flex_frames.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.col.protocol',
+                    '-e_ws.malformed', '-e_ws.expert.message',
+                    '-E', 'occurrence=a',
+                ), encoding='utf-8', env=test_env)
+            rows = [l.split('\t') for l in stdout.splitlines()]
+            assert len(rows) == 9
+            assert [r[1] for r in rows] == ['Couchbase'] * 9
+            assert [r[2] for r in rows] == [''] * 9
+            assert [[r[0], r[3]] for r in rows if r[3]] == expected
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('couchbase_flex_frames.pcap.gz'),
+                    '-Y', 'frame.number in {4, 5}',
+                    '-Tfields', '-eframe.number',
+                    '-ecouchbase.flex_frame.frame.id',
+                    '-ecouchbase.flex_frame.frame.len',
+                    '-E', 'occurrence=a',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == ['4\t16,2\t0,1', '5\t1\t16']
+
 
 CP2179_DECODE_AS = ('-d', 'tcp.port==2179,cp2179', '-d', 'rtacser.data,cp2179')
 
@@ -33535,8 +33942,11 @@ CP2179_DECODE_AS = ('-d', 'tcp.port==2179,cp2179', '-d', 'rtacser.data,cp2179')
 class TestDissectCp2179:
     def test_cp2179_protocols(self, cmd_tshark, capture_file, test_env):
         '''Every CP2179 message type over TCP, RTAC Serial and Exported PDU
-        decodes without malformed packets or warnings, in one and two
-        passes.'''
+        decodes without malformed packets, in one and two passes; the
+        only warnings are "No Request found" on the responses of frames
+        43 (another RTU) and 51 (another function code than the
+        request), see "CP2179: Report responses without a request, match
+        the function code".'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('cp2179_coverage.pcapng.gz'),
                 *CP2179_DECODE_AS,
@@ -33551,14 +33961,18 @@ class TestDissectCp2179:
                     '-r', capture_file('cp2179_coverage.pcapng.gz'),
                     *CP2179_DECODE_AS,
                     '-Y', '_ws.malformed || _ws.expert.severity >= warning',
-                    '-Tfields', '-eframe.number',
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
                 ), encoding='utf-8', env=test_env)
-            assert count_output(stdout) == 0
+            assert stdout.splitlines() == ['43\tNo Request found',
+                                          '51\tNo Request found']
 
     def test_cp2179_request_tracking(self, cmd_tshark, capture_file, test_env):
         '''Each response is paired with the latest earlier request with
-        the same address word, the same in one and two passes; a
-        response from another RTU has no request.'''
+        the same address word and function code (an RST response with any
+        function code), the same in one and two passes; a response from
+        another RTU has no request, and neither has a special calculation
+        response to a basic scan request ("CP2179: Report responses
+        without a request, match the function code").'''
         for passes in ((), ('-2',)):
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('cp2179_coverage.pcapng.gz'),
@@ -33569,8 +33983,8 @@ class TestDissectCp2179:
             assert stdout.splitlines() == [
                 '5\t4', '7\t6', '9\t8', '11\t10', '13\t12', '15\t14', '17\t16',
                 '19\t18', '21\t20', '23\t22', '25\t24', '27\t26', '29\t28',
-                '31\t30', '33\t32', '35\t32', '37\t32', '40\t32', '49\t48',
-                '51\t50', '53\t52',
+                '31\t30', '33\t32', '35\t34', '37\t36', '40\t39', '49\t48',
+                '53\t52',
             ]
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('cp2179_coverage.pcapng.gz'),
@@ -33583,7 +33997,9 @@ class TestDissectCp2179:
     def test_cp2179_requested_points(self, cmd_tshark, capture_file, test_env):
         '''The reproducers of "CP2179: Do not read more requested points
         than the request had": a special calculation response to a
-        request without points shows no values, a scan inclusive response
+        request without points shows no values (since "CP2179: Report
+        responses without a request, match the function code" it has no
+        request at all), a scan inclusive response
         with 200 values to a request for one point shows one.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('cp2179_coverage.pcapng.gz'),
@@ -33669,6 +34085,31 @@ class TestDissectCp2179:
             '37\t0\t0\t\t\t\t',
         ]
 
+    def test_cp2179_robust(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU "cp2179": 3 range requests of 7 octets with 0xFFFF
+        points are malformed and nothing is kept ("CP2179: Check the
+        bounds before allocating the requested points"); 8 requests of
+        RTU 1, 8 responses of RTU 2 without a request, 8 responses of
+        RTU 1 matched with the latest request, a response with another
+        function code and an RST response are paired the same in one and
+        two passes ("CP2179: Match responses through a map instead of
+        walking all requests", "CP2179: Report responses without a
+        request, match the function code").'''
+        expected = (
+            ['%d\t\tMalformed Packet (Exception occurred)' % n for n in (1, 2, 3)] +
+            ['%d\t\t' % n for n in range(4, 12)] +
+            ['%d\t\tNo Request found' % n for n in range(12, 20)] +
+            ['%d\t11\t' % n for n in range(20, 28)] +
+            ['28\t\tNo Request found', '29\t11\t'])
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cp2179_robust.pcap.gz'),
+                    '-Y', 'cp2179 || _ws.malformed',
+                    '-Tfields', '-eframe.number',
+                    '-ecp2179.request_frame', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == expected
+
 
 class TestDissectCpfi:
     # CPFI needs Ethernet addresses, which UDP/IP never has: reach it with
@@ -33676,8 +34117,11 @@ class TestDissectCpfi:
     user_dlt = 'uat:user_dlts:"User 0 (DLT=147)","cpfi","14","eth_withoutfcs","0",""'
 
     def test_cpfi_protocols(self, cmd_tshark, capture_file, test_env):
-        '''14 frames are CPFI and none is malformed or has an expert
-        info, in one and two passes.'''
+        '''15 frames are CPFI (frame 2, on UDP port 5001, and 3 to 15 and
+        18 behind the DLT_USER entry) and none is malformed or has an
+        expert info, in one and two passes. Frame 2 used to be left as
+        UDP (from "CPFI: Use the link-layer addresses so that it decodes
+        over UDP").'''
         for passes in ((), ('-2',)):
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('cpfi_coverage.pcapng.gz'),
@@ -33687,7 +34131,7 @@ class TestDissectCpfi:
             lines = stdout.splitlines()
             assert len(lines) == 18
             assert [l.split('\t')[0] for l in lines if l.split('\t')[1]] == \
-                [str(n) for n in list(range(3, 16)) + [18]]
+                [str(n) for n in list(range(2, 16)) + [18]]
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('cpfi_coverage.pcapng.gz'),
                     '-o', self.user_dlt,
@@ -33697,15 +34141,17 @@ class TestDissectCpfi:
             assert count_output(stdout) == 0
 
     def test_cpfi_not_on_udp(self, cmd_tshark, capture_file, test_env):
-        '''CPFI on UDP ports 5000 and 5001 is not dissected (the
-        addresses are IPv4, not Ethernet), and without the DLT_USER entry
-        no frame is CPFI.'''
+        '''Without the DLT_USER entry only frame 2, CPFI on UDP port 5001,
+        is CPFI: the dissector now takes the Ethernet addresses from the
+        link layer (from "CPFI: Use the link-layer addresses so that it
+        decodes over UDP"; it used to leave it as UDP). Frame 1, on port
+        5000, stays UDP: other dissectors claim that port.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('cpfi_coverage.pcapng.gz'),
                 '-Y', 'udp || cpfi',
                 '-Tfields', '-eframe.number', '-eudp.dstport', '-e_ws.col.protocol',
             ), encoding='utf-8', env=test_env)
-        assert stdout.splitlines() == ['1\t5000\tUDP', '2\t5001\tUDP']
+        assert stdout.splitlines() == ['1\t5000\tUDP', '2\t5001\tFC ELS']
 
     def test_cpfi_info(self, cmd_tshark, capture_file, test_env):
         '''Source and destination ("instance.board.port" or " CPFI" for a
@@ -33744,10 +34190,12 @@ class TestDissectCpfi:
 
     def test_cpfi_fields(self, cmd_tshark, capture_file, test_env):
         '''Header word 1 fields, the hidden instance/board/port items of
-        the TDAs below the TIO cards, and the footer.'''
+        the TDAs below the TIO cards, and the footer. Frame 2 (on UDP)
+        takes the instances from the Ethernet addresses of the frame:
+        02:00:03:00:00:01 to 02:00:06:00:00:02 gives instances 2 and 5.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('cpfi_coverage.pcapng.gz'),
-                '-o', self.user_dlt, '-Y', 'cpfi',
+                '-o', self.user_dlt, '-Y', 'cpfi && frame.number >= 3',
                 '-Tfields', '-eframe.number', '-ecpfi.srcTDA', '-ecpfi.dstTDA',
                 '-ecpfi.SOFtype', '-ecpfi.speed', '-ecpfi.OPMerror',
                 '-ecpfi.fromLCM', '-ecpfi.word_two', '-ecpfi.src_instance',
@@ -33770,6 +34218,14 @@ class TestDissectCpfi:
         # Frame 18 is cut off before the footer.
         assert lines[13].startswith('18\t0x00000011\t0x00000022\t0x00000006\t')
         assert lines[13].endswith('\t\t')
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('cpfi_coverage.pcapng.gz'),
+                '-Y', 'frame.number == 2',
+                '-Tfields', '-ecpfi.srcTDA', '-ecpfi.dstTDA',
+                '-ecpfi.src_instance', '-ecpfi.src_board',
+                '-ecpfi.dst_instance', '-ecpfi.dst_board',
+            ), encoding='utf-8', env=test_env)
+        assert stdout == '0x00000011\t0x00000022\t02\t02\t05\t01\n'
 
 
 class TestDissectCpha:
@@ -34069,6 +34525,41 @@ class TestDissectCql:
             '158\tv5 S->C Type SUPPORTED\t\t\t11',
         ]
 
+    def test_cql_limits(self, cmd_tshark, capture_file, test_env):
+        '''cql_limits.pcap.gz, in one and two passes: a LIST chain 100
+        levels deep in the metadata of frame 4 (behind a TUPLE element
+        and a CUSTOM class name) is reported with cql.metadata_too_deep
+        and not followed; frame 8 has 100 rows of NULL in a tuple column
+        and frame 12 has 30 rows with 3 columns, all rows decoded; the
+        column names are shown once, not for every row, and the CUSTOM
+        class name is shown; the three SUPPORTED responses in frame 18
+        are matched to their own requests (frames 16 and 17), also in the
+        second pass, where the requests show the response frame.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cql_limits.pcap.gz'),
+                    '-Y', 'cql',
+                    '-Tfields', '-eframe.number', '-ecql.result.rows.row_count',
+                    '-ecql.custom', '-ecql.result.rows.column_name',
+                    '-ecql.stream', '-ecql.response_to', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '4\t\tx\tc\t0\t\tType nested too deeply in the metadata,Malformed Packet (Exception occurred)',
+                '8\t100\t\tc\t0\t\t',
+                '12\t30\torg.example.CustomType\ta,b,c\t0\t\t',
+                '16\t\t\t\t1\t\t',
+                '17\t\t\t\t2,3\t\t',
+                '18\t\t\t\t3,2,1\t17,17,16\t',
+            ]
+        # Only the second pass knows the response of a request
+        for passes, expected in (((), []), (('-2',), ['16\t18', '17\t18,18'])):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('cql_limits.pcap.gz'),
+                    '-Y', 'cql.response_in',
+                    '-Tfields', '-eframe.number', '-ecql.response_in',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == expected
+
 
 class TestDissectCredssp:
     def test_credssp_protocols(self, cmd_tshark, capture_file, test_env):
@@ -34163,6 +34654,22 @@ class TestDissectCredssp:
         assert [' '.join(l.split()) for l in stdout.splitlines()] == [
             '32 CredSSP', '33 CredSSP', '34 CredSSP',
             '35', '36', '37', '38', '39', '40']
+
+    def test_credssp_heuristic_bounds(self, cmd_tshark, capture_file, test_env):
+        '''Three 8-octet PDUs handed to the "credssp_tls" heuristic whose
+        BER headers promise more octets than the heuristic checked for. The
+        heuristic used to throw a bounds error that aborted the heuristic
+        list; since commit "CredSSP: Do not throw from the heuristic
+        dissector, reset RGC package" it rejects them: every frame is plain
+        data, with no malformed packet and no expert info, in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('credssp_heur_bounds.pcap.gz'),
+                    '-Tfields', '-eframe.protocols', '-e_ws.malformed',
+                    '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == ['exported_pdu:data\t\t'] * 3
 
 
 class TestDissectCrmf:
@@ -34362,7 +34869,10 @@ class TestDissectCsn1:
     def test_csn1_protocols(self, cmd_tshark, capture_file, test_env):
         '''GSM RLC/MAC and GMR-1 BCCH messages decoded with the CSN.1
         library: no malformed packets or errors in one and two passes,
-        and warnings only for the reproducer frames 183-185.'''
+        and warnings only for frame 19 (a 64 octet EGPRS Packet Uplink
+        Ack/Nack whose URBB is longer than 255 bits, which "CSN.1: Fix
+        recursive array storage and a few length checks" reports as not
+        supported) and the reproducer frames 183-185.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('csn1_coverage.pcapng.gz'),
                 '-Tfields', '-e_ws.col.protocol',
@@ -34390,7 +34900,7 @@ class TestDissectCsn1:
                     '-Y', '_ws.expert',
                     '-Tfields', '-eframe.number',
                 ), encoding='utf-8', env=test_env)
-            assert stdout.split() == ['183', '184', '185']
+            assert stdout.split() == ['19', '183', '184', '185']
 
     def test_csn1_message_types(self, cmd_tshark, capture_file, test_env):
         '''Every uplink and EC-GSM-IoT message type, and all but one
@@ -34651,6 +35161,24 @@ class TestDissectCtdb:
                 '57\t15\t\t56\t1',
                 '63\t0\t1234\t\t',
                 '64\t15\t\t\t',
+            ]
+    def test_ctdb_reply_matched_on_second_pass(self, cmd_tshark, capture_file, test_env):
+        '''A GET_RECMODE and a PROCESS_EXISTS control use the same request
+        id: each reply is decoded as the reply to the control it followed,
+        in one pass and in two (the second pass used to decode the first
+        reply as the PROCESS_EXISTS reply, from "CTDB: Keep the
+        request/reply match of a PDU from the first pass").'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('ctdb_reply.pcap.gz'),
+                    '-Y', 'ctdb',
+                    '-Tfields', '-eframe.number', '-e_ws.col.info',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\tGET_RECMODE Request 0->1',
+                '2\tGET_RECMODE Reply 1->0 RecMode:RECOVERY ACTIVE',
+                '3\tPROCESS_EXISTS Request 0->1 pid:1234',
+                '4\tPROCESS_EXISTS Reply 1->0',
             ]
 
 
@@ -35199,6 +35727,21 @@ class TestDissectDarwin:
             '31\tIPv6 discard option\tBSD\tIPv6',
         ]
 
+    def test_darwin_expdu_null_data(self, cmd_tshark, capture_file, test_env):
+        '''darwin_expdu_null.pcap: Exported PDU records that name the table
+        pcapng_packet_block_option with each of the Darwin option codes
+        (32769 to 32778) and one other code, so the Darwin handlers are
+        called without the pcapng option data (they dereferenced it). No
+        crash, nothing is decoded as Darwin and nothing is malformed or has
+        an expert info, in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('darwin_expdu_null.pcap.gz'),
+                    '-Tfields', '-eframe.protocols', '-e_ws.malformed',
+                    '-e_ws.expert', '-eframe.darwin.process_info',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == ['exported_pdu\t\t\t'] * 11
+
 
 class TestDissectData:
     def test_data_frames(self, cmd_tshark, capture_file, test_env):
@@ -35358,17 +35901,18 @@ class TestDissectDbLsp:
     def test_db_lsp_protocols(self, cmd_tshark, capture_file, test_env):
         '''The frame counts per protocol; no malformed packets and no
         expert infos of warning or error severity in one and two
-        passes.'''
+        passes.  The type 0x80 record that is longer than its segment
+        (frame 16) is waited for and shown as TCP (c8744440d0).'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('db_lsp_coverage.pcap.gz'),
                 '-Tfields', '-e_ws.col.protocol',
             ), encoding='utf-8', env=test_env)
         protocols = stdout.split()
         assert len(protocols) == 19
-        assert protocols.count('DB-LSP') == 10
+        assert protocols.count('DB-LSP') == 9
         assert protocols.count('DB-LSP-DISC') == 1
         assert protocols.count('DB-LSP-DISC/JSON') == 1
-        assert protocols.count('TCP') == 7
+        assert protocols.count('TCP') == 8
         for passes in ((), ('-2',)):
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('db_lsp_coverage.pcap.gz'),
@@ -35380,10 +35924,12 @@ class TestDissectDbLsp:
     def test_db_lsp_records(self, cmd_tshark, capture_file, test_env):
         '''Configuration, data, unknown type and type 0x80 records,
         several records in a segment, a record reassembled from two
-        segments, an unknown magic, a length past the end.'''
+        segments, an unknown magic.  A type 0x80 record with a length past
+        the end of its segment is not a DB-LSP frame any more (it is waited
+        for as a PDU, c8744440d0).'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('db_lsp_coverage.pcap.gz'),
-                '-Y', 'db-lsp && frame.number != 16',
+                '-Y', 'db-lsp && frame.number != 15',
                 '-Tfields', '-eframe.number', '-edb-lsp.type',
                 '-edb-lsp.magic', '-edb-lsp.length', '-edb-lsp.op',
                 '-edb-lsp.value', '-edb-lsp.data',
@@ -35400,7 +35946,6 @@ class TestDissectDbLsp:
         assert lines[6] == '13\t23\t769\t1024\t\t\t' + bytes(range(256)).hex() * 4
         assert lines[7:] == [
             '14\t22\t771\t2\t\t\t',
-            '15\t128\t769\t200\t\t\t',
         ]
 
     def test_db_lsp_certificate(self, cmd_tshark, capture_file, test_env):
@@ -35419,7 +35964,7 @@ class TestDissectDbLsp:
         to X.509 with a length near 4 GB and marked malformed.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('db_lsp_coverage.pcap.gz'),
-                '-Y', 'frame.number == 16',
+                '-Y', 'frame.number == 15',
                 '-Tfields', '-edb-lsp.type', '-edb-lsp.length', '-edb-lsp.op',
                 '-edb-lsp.value', '-ex509af.signedCertificate_element',
                 '-e_ws.malformed',
@@ -35444,6 +35989,33 @@ class TestDissectDbLsp:
                 '-Tfields', '-edb-lsp.text',
             ), encoding='utf-8', env=test_env)
         assert stdout.startswith('{"host_int": 211184270, "version": [2, 0]')
+
+    def test_db_lsp_type80_pdus(self, cmd_tshark, capture_file, test_env):
+        '''Type 0x80 records have two octets more before the magic. In
+        db_lsp_type80.pcap the records that follow a type 0x80 record in
+        the same segment are decoded (they were swallowed by it), also
+        when the type 0x80 record is the middle one or is split after its
+        two extra octets; the record that claims 200 octets in the last
+        segment is waited for and is not shown as DB-LSP. One and two
+        passes give the same result and nothing is malformed.'''
+        outputs = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('db_lsp_type80.pcap.gz'),
+                    '-Y', 'tcp.len > 0',
+                    '-Tfields', '-eframe.number', '-e_ws.col.protocol',
+                    '-edb-lsp.type', '-edb-lsp.length', '-edb-lsp.value',
+                    '-edb-lsp.data', '-e_ws.malformed',
+                ), encoding='utf-8', env=test_env)
+            outputs.append(stdout)
+        assert outputs[0] == outputs[1]
+        assert outputs[0].splitlines() == [
+            '4\tDB-LSP\t128,23,22\t4,6,1\t01020304,0e\t111111111111\t',
+            '5\tDB-LSP\t23,128,23\t2,8,3\t3131313131313131\t2121,414141\t',
+            '6\tTCP\t\t\t\t\t',
+            '7\tDB-LSP\t128,23\t5,2\t5151515151\t6161\t',
+            '8\tTCP\t\t\t\t\t',
+        ]
 
 
 class TestDissectDbus:
@@ -35521,7 +36093,10 @@ class TestDissectDbus:
     def test_dbus_tracking(self, cmd_tshark, capture_file, test_env):
         '''Requests and replies are matched by sender and serial, also
         when the reply comes from the unique name of the destination or
-        from the bus; a unique name is resolved to its well-known name.'''
+        from the bus; a unique name is resolved to its well-known name
+        only once that name is known (frame 23 keeps the unique name, as
+        in one pass). Requests without a reply (18, 36, 37) have no
+        Response In item (beae37a1ca).'''
         stdout = self.run_tshark(cmd_tshark, capture_file, test_env,
                 '-2', '-Y', 'dbus.response_in || dbus.response_to',
                 '-Tfields', '-eframe.number', '-edbus.response_in',
@@ -35536,16 +36111,13 @@ class TestDissectDbus:
             '10\t\t9\torg.freedesktop.DBus\t:1.42\tEject',
             '11\t12\t\t:1.42\t:1.7,com.example.MusicPlayer1\tNested_1',
             '12\t\t11\t:1.7,com.example.MusicPlayer1\t:1.42\tNested_1',
-            '18\t0\t\t:1.42\torg.ex-ample.Svc2\t_m2',
             '19\t20\t\t:1.99\tcom.example.Exp\tGet',
             '20\t\t19\tcom.example.Exp\t:1.99\tGet',
-            '23\t24\t\t:1.42\t:1.30,com.example.Svc3\tQ',
+            '23\t24\t\t:1.42\t:1.30\tQ',
             '24\t\t23\tcom.example.Svc3\t:1.42\tQ',
             '25\t26\t\t:1.42\t:1.31\tR',
             '26\t\t25\t:1.32\t:1.42\tR',
             '33\t38,38\t\t:1.5,:1.5\tcom.example.T,com.example.T\tA,B',
-            '36\t0\t\t:1.5\tcom.example.T\tPut',
-            '37\t0\t\t:1.5\tcom.example.T\tC',
             '38\t\t33,33\t:1.6,com.example.T,:1.6,com.example.T\t:1.5,:1.5\tA,B',
         ]
 
@@ -35598,6 +36170,32 @@ class TestDissectDbus:
         assert stdout.splitlines() == [
             '22\to,s,g,y,ai\t40,12,0\t0\t\t',
             '27\to,s,s,g,((iy)u)\t73,17\t2,5\t-1,4\t3',
+        ]
+
+    def test_dbus_serial_reuse(self, cmd_tshark, capture_file, test_env):
+        '''dbus_serial_reuse.pcap: two calls with the same serial 5, each
+        followed by its reply, and a call without a reply. Every reply is
+        matched with the call before it, in one pass and with -2 (the
+        second call used to replace the first in the match, so the second
+        pass matched reply 2 with call 3); the call without a reply has no
+        Response In item.'''
+        results = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dbus_serial_reuse.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-edbus.member',
+                    '-edbus.response_in', '-edbus.response_to',
+                ), encoding='utf-8', env=test_env)
+            results.append(stdout.splitlines())
+        # the replies know their request in both passes
+        assert results[0][1] == '2\tMemberOne\t\t1'
+        assert results[0][3] == '4\tMemberTwo\t\t3'
+        assert results[1] == [
+            '1\tMemberOne\t2\t',
+            '2\tMemberOne\t\t1',
+            '3\tMemberTwo\t4\t',
+            '4\tMemberTwo\t\t3',
+            '5\tMemberThree\t\t',
         ]
 
 
@@ -35787,17 +36385,19 @@ class TestDissectDccp:
             '2\t17592186044418\t0\t35184372088832',
         ]
         assert lines[10] == '5\t35184372088837\t4\t17592186044420'
-        # short sequence numbers: absolute (24 bit) and relative, modulo 2^24
+        # short sequence numbers: the relative number in dccp.seq and the absolute
+        # one (24 bit) in dccp.seq_raw, no longer both in dccp.seq (c0eca94820)
         assert lines[13:17] == [
-            '16777201,1\t\t0\t1193046',
-            '5,21\t\t\t',
-            '1193047,1\t\t21\t5',
-            '1193048,2\t\t\t',
+            '1\t16777201\t0\t1193046',
+            '21\t5\t\t',
+            '1\t1193047\t21\t5',
+            '2\t1193048\t\t',
         ]
-        # no handshake: absolute numbers; a Response sets its own base
+        # no handshake: absolute numbers (short ones in dccp.seq_raw too,
+        # c0eca94820); a Response sets its own base
         assert lines[19:24] == [
-            '1000\t\t\t',
-            '1001\t\t\t500',
+            '\t1000\t\t',
+            '\t1001\t\t500',
             '\t1002\t\t501',
             '\t1003\t\t501',
             '0\t502\t\t1003',
@@ -35906,6 +36506,53 @@ class TestDissectDccp:
             '40012\t17\tICMP\t',
             '40012\t17\tICMP\t71756f746564',
         ]
+
+    def test_dccp_mp_lengths(self, cmd_tshark, capture_file, test_env):
+        '''dccp_mp_lengths.pcap: an MP_CAPABLE feature with two value
+        octets, MP_HMAC, MP_SEQ (also at the very end of the packet) and
+        MP_REMOVEADDR with the wrong length, MP_FAST_CLOSE and MP_EXP, an
+        option longer than the options area and a short sequence number.
+        No packet is malformed (the wrong lengths threw an exception and
+        cut the packet); each wrong length has its own text instead of
+        "Wrong Data checksum length", and an option past the end of the
+        options area has an expert info. One pass and -2 agree.'''
+        outputs = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dccp_mp_lengths.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-edccp.seq_raw',
+                    '-edccp.mp_version', '-edccp.mp_fast_close',
+                    '-edccp.mp_exp', '-edccp.option.len.bad',
+                    '-e_ws.malformed',
+                ), encoding='utf-8', env=test_env)
+            outputs.append(stdout)
+        assert outputs[0] == outputs[1]
+        assert outputs[0].splitlines() == [
+            '1\t1000\t1\t\t\t\t',
+            '2\t1000\t\t\t\t1\t',
+            '3\t1000\t\t\t\t1\t',
+            '4\t1000\t\t\t\t1\t',
+            '5\t1000\t\t1\t\t\t',
+            '6\t1000\t\t\t1\t\t',
+            '7\t1000\t\t\t\t1\t',
+            '8\t1000\t\t\t\t1\t',
+            '9\t7\t\t\t\t\t',
+        ]
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('dccp_mp_lengths.pcap.gz'),
+                '-Y', 'dccp.option.len.bad',
+                '-Tfields', '-eframe.number', '-e_ws.expert.message',
+            ), encoding='utf-8', env=test_env)
+        lines = [l.split('\t') for l in stdout.splitlines()]
+        assert [l[0] for l in lines] == ['2', '3', '4', '7', '8']
+        for line, text in zip(lines, (
+                'Wrong MP_HMAC length, [2 != 20]',
+                'Wrong MP_SEQ length, [1 != 6]',
+                'Wrong MP_REMOVEADDR length, [2 != 1]',
+                'Wrong MP_SEQ length, [1 != 6]',
+                'Option length runs past the end of the options area')):
+            assert text in line[1]
+            assert 'Wrong Data checksum length' not in line[1]
 
 
 class TestDissectDcerpcAtsvc:
@@ -36716,6 +37363,35 @@ class TestDissectDcerpc:
             ), encoding='utf-8', env=test_env)
         rows = [l.split()[:3] for l in stdout.splitlines() if l.split()[:1] in (['15'], ['23'])]
         assert rows == [['15', 'NetShareEnumAll', '2'], ['23', 'NetDiskEnum', '5']]
+
+    def test_dcerpc_depth_leak(self, cmd_tshark, capture_file, test_env):
+        '''600 truncated WINREG SetValue requests (the data array claims
+        1000 bytes and none follow) and a well-formed one in one TCP
+        segment: each truncated request is malformed, none leaves the
+        dissection depth raised, so the well-formed request is dissected
+        and there is no "Dissector bug". Connectionless requests with
+        fragment numbers 8191 and 8192 get no expert info, 8193 and 65535
+        (the limit is 8192) get "Fragment number ... is above the limit".
+        One pass and two passes give the same result.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_depth_leak.pcap.gz'),
+                    '-Y', 'winreg.winreg_SetValue.size == 4',
+                    '-Tfields', '-eframe.number', '-ewinreg.winreg_SetValue.data',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == ['5\t97,98,99,100']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_depth_leak.pcap.gz'),
+                    '-q', '-z', 'expert,warn',
+                ), encoding='utf-8', env=test_env)
+            assert 'Dissector bug' not in stdout
+            assert 'Errors (600)' in stdout
+            assert ['600', 'Malformed', 'WINREG'] in [l.split()[:3] for l in stdout.splitlines()]
+            assert 'Warns (2)' in stdout
+            assert 'Fragment number 8193 is above the limit of 8192' in stdout
+            assert 'Fragment number 65535 is above the limit of 8192' in stdout
+            assert 'Fragment number 8192 ' not in stdout
+            assert 'Fragment number 8191 ' not in stdout
 
 
 class TestDissectDcerpcDceSmall:
@@ -38511,6 +39187,35 @@ class TestDissectDcerpcFrsrpc:
             '\t\t\t\t0x00000005',
         ]
 
+    def test_frsrpc_ndr64_subcontext(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_frsrpc_subcontext.pcap.gz: an NDR64 bind and four
+        FrsSendCommPkt requests whose ctr subcontext is truncated, each
+        answered with a WERROR. The requests are malformed. The subcontext
+        code clears the NDR64 flag of the call while it runs and restores
+        it when the dissector throws ("pidl: Restore the NDR64 flag if a
+        subcontext dissector throws"), so the FRSRPC fields of every frame
+        are the same in one and two passes (the TCP completeness fields
+        differ, so only the FRSRPC frames and fields are compared).'''
+        results = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_frsrpc_subcontext.pcap.gz'),
+                    '-Y', 'frsrpc', '-Tfields', '-eframe.number', '-e_ws.col.info',
+                    '-e_ws.expert.message', '-efrsrpc.werror',
+                    '-efrsrpc.frsrpc_CommPktChunk.type',
+                ), encoding='utf-8', env=test_env)
+            results.append(stdout)
+        assert results[0] == results[1]
+        lines = [line.split('\t') for line in results[0].splitlines()]
+        assert [line[0] for line in lines] == [str(n) for n in range(6, 14)]
+        for line in lines[0::2]:
+            assert line[1] == 'FrsSendCommPkt request[Malformed Packet]'
+            assert line[2] == 'Malformed Packet (Exception occurred)'
+        for line in lines[1::2]:
+            assert line[1] == 'FrsSendCommPkt response'
+            assert line[3] == '0x00000000'
+
+
 
 class TestDissectDcerpcFrstrans:
     def test_frstrans_protocols(self, cmd_tshark, capture_file, test_env):
@@ -39075,6 +39780,28 @@ class TestDissectDcerpcIwbemlevel1login:
                           '11111111-2222-3333-4444-555555555555\t0x80041003\t'
                           'NTLMLogin response, Error: Unknown DOS error 0x80041003\n')
 
+    def test_iwbemlevel1login_services_wrap(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_iwbemservices_wrap.pcap.gz: an NTLMLogin response with
+        an OBJREF array of 24 octets decodes and its WERROR is 0; one
+        whose array length is 0xfffffff0 is malformed instead of decoding
+        the WERROR from the octets before the array ("IWBEMSERVICES: Check
+        the array length before skipping an OBJREF"). One and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_iwbemservices_wrap.pcap.gz'),
+                    '-Y', 'IWbemLevel1Login && dcerpc.pkt_type == 2',
+                    '-Tfields', '-eframe.number', '-eIWbemLevel1Login.werror',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == ['27\t0x00000000', '37\t']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_iwbemservices_wrap.pcap.gz'),
+                    '-Y', 'IWbemLevel1Login && dcerpc.pkt_type == 2 && _ws.malformed',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.split() == ['37']
+
+
 
 class TestDissectDcerpcIwbemloginclientid:
     def test_iwbemloginclientid_protocols(self, cmd_tshark, capture_file, test_env):
@@ -39382,6 +40109,28 @@ class TestDissectDcerpcIwbemservices:
                for line in stdout.splitlines() if '<field name="dcom.extent.id" ' in line]
         assert ids == [('134', '01020304-0506-0708-090a-0b0c0d0e0f10'),
                        ('134', '9556dc99-828c-11cf-a37e-00aa003240c7')]
+
+    def test_iwbemservices_objects_wrap(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_iwbemservices_wrap.pcap.gz: a GetObject response with an
+        OBJREF array of 24 octets decodes and its WERROR is 0; one whose
+        array length is 0xfffffff0 is malformed instead of decoding the
+        WERROR from the octets before the array ("IWBEMSERVICES: Check
+        the array length before skipping an OBJREF"). One and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_iwbemservices_wrap.pcap.gz'),
+                    '-Y', 'IWbemServices && dcerpc.pkt_type == 2',
+                    '-Tfields', '-eframe.number', '-eIWbemServices.werror',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == ['7\t0x00000000', '17\t']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_iwbemservices_wrap.pcap.gz'),
+                    '-Y', 'IWbemServices && dcerpc.pkt_type == 2 && _ws.malformed',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.split() == ['17']
+
 
 
 class TestDissectDcerpcKrb5rpc:
@@ -39763,6 +40512,49 @@ class TestDissectDcerpcMapi:
             ), encoding='utf-8', env=test_env)
         opnums = [x for x in stdout.split() if x]
         assert len(opnums) >= 10
+
+    def test_mapi_robust(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_mapi_robust.pcap.gz: two EcDoRpcExt2 requests. The first
+        has an rgbAuxIn RPC_HEADER_EXT marked compressed with 15 octets
+        of LZ77 that would expand to 16 MB; the decompression stops at
+        the actual size ("MAPI: Bound the LZ77 decompression of
+        RPC_HEADER_EXT"), the header is shown as invalid or undecodable
+        and no AUX blocks are decoded. The second has four
+        AUX_PERF_CLIENTINFO blocks with offsets relative to the block
+        ("MAPI: Check the AUX_PERF_CLIENTINFO offsets against the
+        AUX_HEADER"): the correct one decodes its strings, addresses and
+        mask (one bytes item), the blocks with offsets outside of
+        themselves show no strings or addresses. No malformed packets in
+        one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_mapi_robust.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= "Warning"',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_mapi_robust.pcap.gz'),
+                    '-Y', 'frame.number == 6', '-V',
+                ), encoding='utf-8', env=test_env)
+            assert 'RpcHeaderExtension (invalid or undecodable data)' in stdout
+            assert 'SizeActual: 4096' in stdout
+            assert 'AuxHeader' not in stdout
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_mapi_robust.pcap.gz'),
+                    '-Y', 'frame.number == 15',
+                    '-Tfields', '-emapi.AUX_HEADER.Size',
+                    '-emapi.AUX_PERF_CLIENTINFO.MachineName',
+                    '-emapi.AUX_PERF_CLIENTINFO.UserName',
+                    '-emapi.AUX_PERF_CLIENTINFO.ClientIP',
+                    '-emapi.AUX_PERF_CLIENTINFO.MacAddress',
+                    '-emapi.AUX_PERF_CLIENTINFO.ClientIPMask',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '76,32,38,48\tCLIENT01\tuser1\t192.0.2.50\t02:00:00:00:00:50\t'
+                'ffffff00,ffffffffffffffff0000000000000000',
+            ]
+
 
 
 class TestDissectDcerpcMdssvc:
@@ -40413,6 +41205,36 @@ class TestDissectDcerpcNetlogon:
                 ), encoding='utf-8', env=test_env)
             assert count_output(stdout) == 0
 
+    def test_netlogon_challenge_list(self, cmd_tshark, capture_file, features, test_env):
+        '''One TCP connection with 41 NetrServerReqChallenge calls, an
+        AES NetrServerAuthenticate2 whose credential belongs to the last
+        challenge (derived from the NT password SchannelCover, which the
+        suite passes as an NTLMSSP credential), a protected call, 20
+        unanswered challenge requests and a second protected call. The
+        authenticate finds its own challenge and the session key, and
+        both later calls still find it. Nothing is malformed or warns,
+        and one pass and two passes agree.'''
+        if not features.have_kerberos:
+            pytest.skip('Requires Kerberos.')
+        cred = ('-o', 'uat:ntlmssp_creds:"NT Password","SchannelCover"')
+        learned = 'session key learned in frame 89 (45807f4f) from <NT Password 1>'
+        expected = [
+            '89\tAES authenticated using <NT Password 1> (e883f4d0...),session key (45807f4fd8c3688f1db70993f15a9cee)',
+        ] + ['%d\tUsing %s' % (n, learned) for n in (90, 91, 112, 113)]
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes, *cred,
+                    '-r', capture_file('netlogon_challenge_list.pcap.gz'),
+                    '-Y', 'tcp.port == 50201 && _ws.expert.message contains "session key"',
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == expected
+            stdout = subprocess.check_output((cmd_tshark, *passes, *cred,
+                    '-r', capture_file('netlogon_challenge_list.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= "Warning"',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
+
 
 class TestDissectDcerpcNspi:
     def test_nspi_protocols(self, cmd_tshark, capture_file, test_env):
@@ -40661,7 +41483,11 @@ class TestDissectDcerpcNt:
         only themselves), handles that share octets 4-7, a handle opened
         again without a close, opened, closed and opened again (and closed
         twice), a handle whose open is not in the capture, two opens of
-        one handle in one frame, a null handle and a failed open.'''
+        one handle in one frame, a null handle and a failed open. The
+        response that opens a handle again without a close (frame 81) shows
+        its own open and the close of its own instance; before "DCERPC-NT:
+        Fix policy handle close frame, blob and byte array lengths" it
+        showed the first open and no close.'''
         requests = self._handle_frames(cmd_tshark, capture_file, test_env, ('-2',), 0)
         assert requests == {
             # closed four times
@@ -40687,7 +41513,7 @@ class TestDissectDcerpcNt:
         opens = {k: v for k, v in responses.items() if v != ('', '')}
         assert opens == {
             41: ('41', '44'), 53: ('53', '68'), 55: ('55', '70'), 57: ('57', '72'),
-            59: ('59', '74'), 77: ('77', ''), 81: ('77', ''), 87: ('87', '88'),
+            59: ('59', '74'), 77: ('77', ''), 81: ('81', '84'), 87: ('87', '88'),
             91: ('91', '94'), 105: ('105,105', '108,108'),
         }
 
@@ -40822,6 +41648,34 @@ class TestDissectDcerpcNt:
         assert frames[490][0] == 'NetWkstaGetInfo request Level:100'
         assert frames[511][4] == 'share01'
         assert frames[521][5] == 'raw data'
+
+    def test_dcerpc_nt_policy_handle_reopen(self, cmd_tshark, capture_file, test_env):
+        '''Eight SMB2 CREATE responses that return the same FileId, and
+        eight LSA OpenPolicy2 replies that return the same policy handle,
+        then a CLOSE and a Close. Every open ends the previous instance of
+        the handle, so each response shows its own frame as the frame in
+        which the handle was opened (the lookups of a handle opened over
+        and over take constant time). The close frame is only known from
+        the close on in one pass and in every frame of the last instance
+        in two passes; the implicitly closed earlier instances have no
+        close frame.'''
+        smb2 = {n: (str(n), '') for n in range(4, 11)}
+        lsa = {n: (str(n), '') for n in range(23, 36, 2)}
+        for passes, second in (((), False), (('-2',), True)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_nt_polhnd_reopen.pcap.gz'),
+                    '-Y', 'dcerpc.nt.open_frame',
+                    '-Tfields', '-eframe.number', '-edcerpc.nt.open_frame',
+                    '-edcerpc.nt.close_frame',
+                ), encoding='utf-8', env=test_env)
+            frames = {int(l.split('\t')[0]): tuple(l.split('\t')[1:]) for l in stdout.splitlines()}
+            expected = dict(smb2)
+            expected.update(lsa)
+            expected.update({
+                11: ('11', '12' if second else ''), 12: ('11', '12'),
+                37: ('37', '38' if second else ''), 38: ('37', '38'),
+            })
+            assert frames == expected
 
 
 class TestDissectDcerpcDceSmall2:
@@ -41359,7 +42213,8 @@ class TestDissectDcerpcRpriv:
 
     def test_rpriv_calls(self, cmd_tshark, capture_file, test_env):
         '''Every call: opnum, byte order, the decoded request fields
-        and the Info column.'''
+        and the Info column.  Both key sizes are decoded (the first one
+        used the second field before commit ed22dd0688).'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('dcerpc_rpriv_coverage.pcap.gz'),
                 '-Tfields',
@@ -41368,28 +42223,29 @@ class TestDissectDcerpcRpriv:
                 '-erpriv.get_eptgt_rqst_authn_svc',
                 '-erpriv.get_eptgt_rqst_authz_svc',
                 '-erpriv.get_eptgt_rqst_var1',
+                '-erpriv.get_eptgt_rqst_key_size',
                 '-erpriv.get_eptgt_rqst_key_size2',
                 '-erpriv.get_eptgt_rqst_key_t',
                 '-erpriv.get_eptgt_rqst_key_t2',
                 '-e_ws.col.info',
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == [
-            '0\t1\t\t\t\t\t\t\tget_ptgt request',
-            '0\t1\t\t\t\t\t\t\tget_ptgt response',
-            '1\t1\t\t\t\t\t\t\tbecome_delegate request',
-            '1\t1\t\t\t\t\t\t\tbecome_delegate response',
-            '2\t1\t\t\t\t\t\t\tbecome_impersonator request',
-            '2\t1\t\t\t\t\t\t\tbecome_impersonator response',
-            '3\t1\t2\t1\t16\t21,5\t/.../cell.example.com\talice\tget_eptgt request Request for: alice in /.../cell.example.com ',
-            '3\t1\t\t\t\t\t\t\tget_eptgt response',
-            '3\t1\t1\t0\t16\t14,15\t/.../c.example\thosts/srv1/self\tget_eptgt request Request for: hosts/srv1/self in /.../c.example ',
-            '3\t1\t\t\t\t\t\t\tget_eptgt response',
-            '3\t1\t0\t2\t0\t0,0\t\t\tget_eptgt request Request for:  in  ',
-            '3\t1\t\t\t\t\t\t\tget_eptgt response',
-            '3\t0\t2\t1\t16\t19,3\t/.../be.example.org\tbob\tget_eptgt request Request for: bob in /.../be.example.org ',
-            '3\t0\t\t\t\t\t\t\tget_eptgt response',
-            '0\t0\t\t\t\t\t\t\tget_ptgt request',
-            '0\t0\t\t\t\t\t\t\tget_ptgt response',
+            '0\t1\t\t\t\t\t\t\t\tget_ptgt request',
+            '0\t1\t\t\t\t\t\t\t\tget_ptgt response',
+            '1\t1\t\t\t\t\t\t\t\tbecome_delegate request',
+            '1\t1\t\t\t\t\t\t\t\tbecome_delegate response',
+            '2\t1\t\t\t\t\t\t\t\tbecome_impersonator request',
+            '2\t1\t\t\t\t\t\t\t\tbecome_impersonator response',
+            '3\t1\t2\t1\t16\t21\t5\t/.../cell.example.com\talice\tget_eptgt request Request for: alice in /.../cell.example.com ',
+            '3\t1\t\t\t\t\t\t\t\tget_eptgt response',
+            '3\t1\t1\t0\t16\t14\t15\t/.../c.example\thosts/srv1/self\tget_eptgt request Request for: hosts/srv1/self in /.../c.example ',
+            '3\t1\t\t\t\t\t\t\t\tget_eptgt response',
+            '3\t1\t0\t2\t0\t0\t0\t\t\tget_eptgt request Request for:  in  ',
+            '3\t1\t\t\t\t\t\t\t\tget_eptgt response',
+            '3\t0\t2\t1\t16\t19\t3\t/.../be.example.org\tbob\tget_eptgt request Request for: bob in /.../be.example.org ',
+            '3\t0\t\t\t\t\t\t\t\tget_eptgt response',
+            '0\t0\t\t\t\t\t\t\t\tget_ptgt request',
+            '0\t0\t\t\t\t\t\t\t\tget_ptgt response',
         ]
 
 
@@ -41502,19 +42358,19 @@ class TestDissectDcerpcRsMisc:
                 '-e_ws.col.info',
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == [
-            '0\t1\t7\t6\talice\tlogin_get_info requestrs_login_get_info Request for: alice ',
+            '0\t1\t7\t6\talice\tlogin_get_info request rs_login_get_info Request for: alice ',
             '0\t1\t\t\t\tlogin_get_info response',
             '1\t1\t\t\t\twait_until_consistent request',
             '1\t1\t\t\t\twait_until_consistent response',
             '2\t1\t\t\t\tcheck_consistency request',
             '2\t1\t\t\t\tcheck_consistency response',
-            '0\t1\t1\t15\thosts/srv1/self\tlogin_get_info requestrs_login_get_info Request for: hosts/srv1/self ',
+            '0\t1\t1\t15\thosts/srv1/self\tlogin_get_info request rs_login_get_info Request for: hosts/srv1/self ',
             '0\t1\t\t\t\tlogin_get_info response',
-            '0\t1\t2\t0\t\tlogin_get_info requestrs_login_get_info Request (other)',
+            '0\t1\t2\t0\t\tlogin_get_info request rs_login_get_info Request (other)',
             '0\t1\t\t\t\tlogin_get_info response',
-            '0\t0\t7\t6\tcarol\tlogin_get_info requestrs_login_get_info Request for: carol ',
+            '0\t0\t7\t6\tcarol\tlogin_get_info request rs_login_get_info Request for: carol ',
             '0\t0\t\t\t\tlogin_get_info response',
-            '0\t0\t0\t0\t\tlogin_get_info requestrs_login_get_info Request (other)',
+            '0\t0\t0\t0\t\tlogin_get_info request rs_login_get_info Request (other)',
             '0\t0\t\t\t\tlogin_get_info response',
         ]
 
@@ -42219,6 +43075,78 @@ class TestDissectDcerpcSpoolss:
         assert returned == '16000'
         assert offsets.split(',')[:3] == ['2', '4294967292', '4294967288']
         assert len(offsets.split(',')) == 16000
+
+    def test_spoolss_relstr_budget(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_spoolss_relstr.pcap.gz: EnumPrinterDrivers level 1 with
+        24 relative strings in one 400 octet buffer, all starting in one
+        150 character string ("SPOOLSS: Bound the string work for shared
+        and overlapping relative strings"). The eight entries that share
+        one offset are decoded; the 16 that start at other offsets of the
+        string would convert more than the size of the buffer, are empty
+        and have the spoolss.string_budget expert info. A second buffer
+        with five overlapping strings and room for them decodes all five.
+        The same in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_spoolss_relstr.pcap.gz'),
+                    '-Y', 'spoolss.drivername && frame.number <= 9',
+                    '-Tfields', '-eframe.number', '-espoolss.drivername',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '7\t' + ','.join(['ABCDEFGHIJ' * 15] * 8 + [''] * 16),
+                '9\tabcdefghijabcdefghij,bcdefghijabcdefghij,cdefghijabcdefghij,'
+                'defghijabcdefghij,efghijabcdefghij',
+            ]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_spoolss_relstr.pcap.gz'),
+                    '-Y', 'spoolss.string_budget',
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            lines = stdout.splitlines()
+            assert len(lines) == 1
+            frame, messages = lines[0].split('\t')
+            assert frame == '7'
+            assert messages.count('string skipped') == 16
+
+    def test_spoolss_notify_option_types(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_spoolss_relstr.pcap.gz: an RFFPCNEX request with a
+        printer and a job NOTIFY_OPTION names the fields of each option
+        for its own type ("SPOOLSS: Fix several decoding errors": the data
+        of every option used the type of the last one).'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_spoolss_relstr.pcap.gz'),
+                    '-Y', 'frame.number == 20', '-V',
+                ), encoding='utf-8', env=test_env)
+            fields = [line.strip() for line in stdout.splitlines()
+                      if line.strip().startswith('Field: ')]
+            assert fields == [
+                'Field: Server name (0)', 'Field: Printer name (1)', 'Field: Share name (2)',
+                'Field: Printer name (0)', 'Field: Machine name (1)',
+                'Field: Port name (2)', 'Field: User name (3)',
+            ]
+
+    def test_spoolss_job_info_2_secdesc(self, cmd_tshark, capture_file, test_env):
+        '''dcerpc_spoolss_relstr.pcap.gz: three JOB_INFO_2 in an EnumJobs
+        response. The security descriptor offset is relative to the
+        structure ("SPOOLSS: Fix several decoding errors"), so the
+        descriptors of the first two jobs decode with their own masks
+        (0x10 and 0x04 in the first ACE). The third job points at the
+        descriptor of the second one, which is dissected only once per
+        packet ("SPOOLSS: Bound the string work for shared and overlapping
+        relative strings").'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_spoolss_relstr.pcap.gz'),
+                    '-Y', 'frame.number == 33',
+                    '-Tfields', '-espoolss.job.id', '-ent.sec_desc.revision',
+                    '-ent.acl.num_aces', '-ent.access_mask',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1,2,3\t1,1\t3,3\t0x00000010,0x000f001c,0x00000008,'
+                '0x00000004,0x000f001c,0x00000008',
+            ]
+
 
 
 class TestDissectDcerpcSrvsvc:
@@ -43574,6 +44502,45 @@ class TestDissectDcm:
             ), env=test_env)
         assert [p.name for p in export_dir.iterdir()] == ['000009-1-2.25.100002.dcm']
 
+    def test_dcm_pdv_list(self, cmd_tshark, capture_file, test_env):
+        '''P-DATA-TF PDUs with many PDVs: a command and 23 data PDVs in one
+        PDU, 24 C-ECHO-RQ commands in one, and a data set of 24 PDV
+        fragments over two PDUs ("DICOM: Fix quadratic PDV lookup"). The
+        PDVs keep their descriptions and the fragments of the data set are
+        reassembled the same in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcm_pdv_list.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= "Warning"',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcm_pdv_list.pcap.gz'),
+                    '-Y', 'dicom.pdv.ctx',
+                    '-Tfields', '-eframe.number', '-edicom.pdv.ctx', '-edicom.pdv.flags',
+                ), encoding='utf-8', env=test_env)
+            pdvs = {line.split('\t')[0]: line.split('\t')[1:] for line in stdout.splitlines()}
+            assert {k: (len(v[0].split(',')), set(v[0].split(','))) for k, v in pdvs.items()} == {
+                '3': (24, {'3'}), '4': (24, {'1'}), '5': (13, {'3'}), '6': (12, {'3'}),
+            }
+            assert pdvs['3'][1].split(',') == ['0x03'] + ['0x00'] * 22 + ['0x02']
+            assert pdvs['6'][1].split(',') == ['0x00'] * 11 + ['0x02']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcm_pdv_list.pcap.gz'),
+                    '-Y', 'frame.number in {3, 4}',
+                    '-Tfields', '-e_ws.col.info',
+                ), encoding='utf-8', env=test_env)
+            info3, info4 = stdout.splitlines()
+            assert info3 == 'P-DATA, C-STORE-RQ ID=1, ' + 'PDV Fragment, ' * 22 + 'CT Image Storage'
+            assert info4 == 'P-DATA, ' + ', '.join('C-ECHO-RQ ID=%d' % i for i in range(1, 25))
+        stdout = subprocess.check_output((cmd_tshark, '-2',
+                '-r', capture_file('dcm_pdv_list.pcap.gz'),
+                '-Y', 'frame.number in {5, 6}',
+                '-V', '-O', 'dicom',
+            ), encoding='utf-8', env=test_env)
+        assert stdout.count('[24 Message fragments (240 bytes): #5(10), #5(10), ') == 1
+        assert stdout.count('CT Image Storage Fragment (reassembled in #6)') >= 12
 
 class TestDissectDcom:
     def test_dcom_protocols(self, cmd_tshark, capture_file, test_env):
@@ -43756,6 +44723,59 @@ class TestDissectDcom:
         assert cy[0] in ('VT_CY: 12345.6789', 'VT_CY: 12345,6789')
         assert cy[1] in ('VT_CY: -1.5000', 'VT_CY: -1,5000')
 
+    def test_dcom_bounds(self, cmd_tshark, capture_file, test_env):
+        '''IDispatch::Invoke requests with a SAFEARRAY of 3 elements of
+        size 0 (frame 6, "SAFEARRAY element size is 0", no elements) and
+        of size 4 (frame 8, decoded); RemoteCreateInstance with a property
+        of size 0 (frame 18, "Invalid property size"), with a
+        CustomHeaderSize smaller than the header (frame 20, "Invalid
+        CustomHeaderSize") and a valid one (frame 22). Same in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcom_bounds.pcap.gz'),
+                    '-Y', 'dcom.safearray.elemsize || isystemactivator.property_size '
+                          '|| isystemactivator.header_size',
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '6\tSAFEARRAY element size is 0,Long frame',
+                '18\tNo specification available, dissection not possible,Invalid property size',
+                '20\tNo specification available, dissection not possible,Invalid CustomHeaderSize,Long frame',
+            ]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcom_bounds.pcap.gz'),
+                    '-Y', 'frame.number in {8, 22}',
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '8\t',
+                '22\tNo specification available, dissection not possible',
+            ]
+
+    def test_dcom_oxid_zero(self, cmd_tshark, capture_file, test_env):
+        '''Responses with OBJREFs of OXID and OID 0 for several IPIDs (the
+        first one again at the end), and a control with a known OXID. They
+        are found by IPID only and decode the same in one and two passes
+        ("DCOM: Do not search lists for every interface").'''
+        outputs = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcom_bounds.pcap.gz'),
+                    '-Y', 'frame.number >= 32',
+                    '-Tfields', '-eframe.number', '-edcom.oxid', '-edcom.oid', '-edcom.ipid',
+                    '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            outputs.append(stdout)
+        assert outputs[0] == outputs[1]
+        lines = [line.split('\t') for line in outputs[0].splitlines()]
+        lines = [line for line in lines if line[1]]
+        assert [line[0] for line in lines] == ['33', '35', '37', '39', '41']
+        assert [line[1] for line in lines] == ['0x0000000000000000'] * 4 + ['0x1111222233334444']
+        assert [line[3].split(',')[1] for line in lines] == [
+            '00007c04-0aa8-1234-5678-9abcdef01234', '00007c04-0aa8-1234-5678-9abcdef05678',
+            '00009801-0aa8-1234-5678-9abcdef09abc', '00007c04-0aa8-1234-5678-9abcdef01234',
+            '00009801-0aa8-1234-5678-9abcdef09abc']
 
 class TestDissectDcomIfaces:
     def test_dcom_ifaces_protocols(self, cmd_tshark, capture_file, test_env):
@@ -43878,10 +44898,13 @@ class TestDissectDcomIfaces:
             '000001ab-0000-0000-c000-000000000046', scm]
 
     def test_dcom_ifaces_dispatch_rgvarg(self, cmd_tshark, capture_file, test_env):
-        '''IDispatch Invoke request with an rgvarg VARIANT (frame 126).'''
+        '''IDispatch Invoke request with an rgvarg VARIANT (frame 126),
+        followed by cVarRef 0 and two empty VarRef arrays; the dissector
+        continues after the VARIANTs of rgvarg ("DCOM: Fix offsets and
+        state in several places") and the frame is not malformed.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('dcom_ifaces_coverage.pcap.gz'),
-                '-Y', 'frame.number == 126',
+                '-Y', 'frame.number == 126 && !_ws.malformed',
                 '-Tfields', '-edispatch.args', '-edcom.variant_type32',
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == ['1\t0x00000000']
@@ -44018,6 +45041,35 @@ class TestDissectDcpEtsi:
                 '-Tfields', '-eframe.number',
             ), encoding='utf-8', env=test_env)
         assert count_output(stdout) == 0
+
+    def test_dcp_etsi_pft_limits(self, cmd_tshark, capture_file, test_env):
+        '''dcp_etsi_pft_limits.pcap.gz holds PFT fragments with Reed-Solomon
+        FEC. Frames 1-20 (Pseq 200) have an Fcount of 5000, above the 4096
+        fragments of the reassembly limit ("DCP-ETSI: Fix quadratic work in
+        PFT FEC recovery"): each says that reassembly is not attempted.
+        Frames 21-154 (Pseq 201, Fcount 4000) are 134 one octet fragments;
+        the recovery that fills the missing fragments runs once, in frame
+        132, the 112th fragment, and in no other frame; its info is shown
+        again in that frame on a later pass ("DCP-ETSI: Show the PFT
+        recovery result on every pass"). Frames 155-161 are a
+        valid RS case with one lost fragment, which is still recovered: the
+        AF packet appears in frame 161 only. The same in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            def frames(dfilter):
+                stdout = subprocess.check_output((cmd_tshark, *passes,
+                        '-r', capture_file('dcp_etsi_pft_limits.pcap.gz'),
+                        '-Y', dfilter, '-Tfields', '-eframe.number',
+                    ), encoding='utf-8', env=test_env)
+                return [int(n) for n in stdout.split()]
+
+            assert frames('_ws.expert.message contains "not attempted"') == list(range(1, 21))
+            # The recovery runs on the first pass only; its result is
+            # kept per frame and shown again on the second pass.
+            assert frames('_ws.expert.message contains "got 112 need 112"') == [132]
+            assert frames('dcp-af') == [161]
+            assert frames('dcp-af.seq == 28') == [161]
+            assert frames('_ws.malformed') == []
 
 
 class TestDissectDdtp:
@@ -45244,6 +46296,23 @@ class TestDissectDectNr:
             '76\t\t78', '77\t\t78', '79\t\t80',
         ]
 
+    def test_dect_nr_exppdu_null_ctx(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records for the dect_nr.mac_hdr (0-3) and
+        dect_nr.msg_ie (16) table entries, which get no DECT NR+ context
+        (data is NULL) and used to dereference it. A control record (msg_ie
+        0) is dissected as DECT NR+; the others are skipped without a
+        dissector bug or malformed packet, in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dect_nr_exppdu_null_ctx.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-eframe.protocols',
+                    '-e_ws.malformed', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            lines = stdout.splitlines()
+            assert len(lines) == 6
+            assert lines[0] == '1\texported_pdu:dect_nr\t\t'
+            assert lines[1:] == ['%u\texported_pdu\t\t' % n for n in range(2, 7)]
+
 
 class TestDissectDectNrTap:
     def test_dect_nr_tap_protocols(self, cmd_tshark, capture_file, test_env):
@@ -45596,7 +46665,8 @@ class TestDissectDectNwk:
 
     def test_dect_nwk_fixed_and_assigned_identities(self, cmd_tshark, capture_file, test_env):
         '''Fixed identities (ARI, ARI+RPN, ARI+RPN for WRS, PARK) of
-        several access rights classes and NWK assigned identities.'''
+        several access rights classes and NWK assigned identities. The
+        assigned identity type is the whole octet (0xF4, 0xFF, 0xE4).'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('dect_nwk_coverage.pcap.gz'),
                 '-Y', 'frame.number in {95..103}',
@@ -45614,9 +46684,9 @@ class TestDissectDectNwk:
             '98\t0x20\t32\t0x03\t0x0000000001234567\t\t\t',
             '99\t0x20\t33\t0x04\t0x0000000002468ace\t\t\t',
             '100\t0x20\t8\t0x05\t0x0000000000000001\t\t\t',
-            '101\t\t\t\t\t0x74\t32\tdeadbeef',
-            '102\t\t\t\t\t0x7f\t20\tabcde0',
-            '103\t\t\t\t\t0x64\t8\t12',
+            '101\t\t\t\t\t0xf4\t32\tdeadbeef',
+            '102\t\t\t\t\t0xff\t20\tabcde0',
+            '103\t\t\t\t\t0xe4\t8\t12',
         ]
 
     def test_dect_nwk_elements(self, cmd_tshark, capture_file, test_env):
@@ -46173,6 +47243,28 @@ class TestDissectDhcp:
         assert rows[77][6] == 'client1.example.com'
         assert [rows[n][8] for n in range(56, 64)] == ['1', '1', '1', '2', '3', '3', '3', '4']
 
+    def test_dhcp_option_table_null_data(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records that call the dhcp.option table entries for
+        options 1, 52 and 90 with no option data (they used to dereference
+        it): option 1 shows nothing, option 52 is the overload value 3 and
+        option 90 is delayed authentication with its HMAC; no malformed
+        packets or expert infos, in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dhcp_null_data.pcap.gz'),
+                    '-Tfields', '-eframe.number',
+                    '-edhcp.option.option_overload',
+                    '-edhcp.option.dhcp_authentication.protocol',
+                    '-edhcp.option.dhcp_authentication.alg_delay',
+                    '-edhcp.option.dhcp_authentication.hmac_md5_hash',
+                    '-e_ws.malformed', '-e_ws.expert',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\t\t\t\t\t\t',
+                '2\t3\t\t\t\t\t',
+                '3\t\t1\t1\t' + '11' * 16 + '\t\t',
+            ]
+
 
 class TestDissectDhcpFailover:
     def test_dhcpfo_protocols(self, cmd_tshark, capture_file, test_env):
@@ -46698,6 +47790,62 @@ class TestDissectDiameter:
                     '-Tfields', '-eframe.number', '-ee212.assoc.imsi',
                 ), encoding='utf-8', env=test_env)
             assert stdout.splitlines() == ['108\t', '109\t001010123456789,001010123456789']
+
+    def test_diameter_avp_table_null_data(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records that call the diameter.base AVPs 268, 124,
+        97 and 265 and the diameter.3gpp AVPs 1004, 551, 23, 1407, 2510, 3144
+        and 909 with no AVP context (they used to dereference it), then a
+        control record with a complete Credit-Control Request. Nothing is
+        malformed or has an expert info, the AVPs that can show a value do
+        (AF-Requested-Data flags, time zone, MCC, supported monitoring
+        events) and the control Result-Code is decoded, in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('diameter_null_data.pcap.gz'),
+                    '-Tfields', '-eframe.number',
+                    '-e_ws.malformed', '-e_ws.expert',
+                    '-ediameter.3gpp.af_requested_data_flags',
+                    '-ediameter.3gpp.3gpp_timezone', '-ee212.mcc',
+                    '-ediameter.3gpp.supported_monitoring_events',
+                    '-ediameter.Result-Code',
+                ), encoding='utf-8', env=test_env)
+            rows = [l.split('\t') for l in stdout.splitlines()]
+            assert len(rows) == 12
+            for row in rows:
+                assert row[1] == '' and row[2] == '', row
+            by_frame = {r[0]: r[3:] for r in rows}
+            assert by_frame['6'] == ['0x00000001', '', '', '', '']
+            assert by_frame['7'][1] == '4'
+            assert by_frame['8'][2] == '123'
+            assert by_frame['10'][3] == '0x0000000000000000'
+            assert by_frame['12'][4] == '2001'
+
+    def test_diameter_dup_ids_matching(self, cmd_tshark, capture_file, test_env):
+        '''Two requests with the same Hop-by-Hop and End-to-End identifiers
+        (frames 1 and 2), their answer (frame 3), an answer with other
+        identifiers (frame 4) that is seen before its request (frame 5). The
+        answer belongs to the latest earlier request, on the first pass and
+        on the second: Answer To is frame 2 in both, the first request
+        never gets an Answer In, the answer that precedes its request gets
+        no Answer To, and only the second pass can show the Answer In of
+        frame 2.'''
+        results = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('diameter_dup_ids.pcap.gz'),
+                    '-Tfields', '-eframe.number',
+                    '-ediameter.answer_in', '-ediameter.answer_to',
+                ), encoding='utf-8', env=test_env)
+            results.append({l.split('\t')[0]: l.split('\t')[1:] for l in stdout.splitlines()})
+        for rows in results:
+            assert len(rows) == 5
+            assert rows['1'] == ['', '']
+            assert rows['3'] == ['', '2']
+            assert rows['4'] == ['', '']
+            assert rows['5'] == ['', '']
+        assert results[0]['2'] == ['', '']
+        assert results[1]['2'] == ['3', '']
 
 
 class TestDissectDiffservMplsCommon:
@@ -47936,6 +49084,26 @@ class TestDissectDmp:
         assert 'ASN.1 BER-encoded OR-name (/C=NO/A= /O=ACME1/)' in stdout
         assert 'Recipient Number 1120 (offset from previous: 1100), Direct Address: 200' in stdout
 
+    def test_dmp_same_id_other_address(self, cmd_tshark, capture_file, test_env):
+        '''Twelve originators send a message with the identifier 5000 to
+        one receiver, which acknowledges them in the reverse order, and the
+        first originator sends its message again. Every acknowledgement
+        belongs to the message of its own recipient and only the first
+        originator's message is a retransmission, in one and two passes
+        ("DMP: Include the addresses in the message ID hash").'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dmp_ids.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-eip.src', '-edmp.analysis.acks_msg_in',
+                    '-edmp.subj_id', '-edmp.analysis.retrans_no',
+                ), encoding='utf-8', env=test_env)
+            rows = [line.split('\t') for line in stdout.splitlines()]
+            assert len(rows) == 25
+            for i in range(12):
+                assert rows[i] == [str(i + 1), '192.0.2.%d' % (21 + i), '', '', '']
+                # frame 13 acknowledges the message of the last originator
+                assert rows[12 + i] == [str(13 + i), '192.0.2.11', str(12 - i), '5000', '']
+            assert rows[24] == ['25', '192.0.2.21', '', '', '1']
 
 class TestDissectDmx:
     def test_dmx_protocols(self, cmd_tshark, capture_file, test_env):
@@ -48645,6 +49813,49 @@ class TestDissectDnsCoverage:
             assert row in rows
         assert ('   retrans.example.com', 1) in rows
 
+    def test_dns_robust(self, cmd_tshark, capture_file, test_env):
+        '''dns_robust.pcap.gz, in one and two passes. Frame 1 has 16
+        answers named by a pointer to a run of twenty 63 octet labels that
+        ends in a pointer to its own start: every name is "<Name too long>"
+        and the frame is dissected at once ("DNS: Bound the work done for
+        compression pointer loops"). Frame 2 is an answer named by a
+        pointer to itself: "<Name contains a pointer that loops>". Frames
+        3-5 have an EDNS option with a bad length (KEY_TAG of 3 octets,
+        CLIENT_SUBNET of 2, COOKIE of 5) followed by a KEY_TAG option that
+        is still decoded; the CLIENT_SUBNET and COOKIE options get
+        dns.rr.opt.bad_length, not an exception ("DNS: Fix decoding of EDNS
+        options and A6 records"). Frame 6 is an A6 record with the prefix
+        length 200: dns.a6.prefix_len.invalid. Frame 7 is a valid A6
+        record, decoded.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dns_robust.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-edns.resp.name',
+                    '-edns.opt.key_tag', '-e_ws.expert.message',
+                    '-edns.a6.prefix_name', '-edns.a6.prefix_len.invalid',
+                ), encoding='utf-8', env=test_env)
+            rows = [line.split('\t') for line in stdout.splitlines()]
+            assert len(rows) == 7
+            assert rows[0][1].split(',') == ['<Name too long>'] * 16
+            assert rows[1][1] == '<Name contains a pointer that loops>'
+            assert rows[2][2] == '4369,8738'
+            assert rows[2][3] == ''
+            assert rows[3][2] == '13107'
+            assert rows[3][3] == 'Length too long for any type of IP address.'
+            assert rows[4][2] == '17476'
+            assert rows[4][3] == 'Length too long for any type of IP address.'
+            assert rows[5][3] == 'A6 prefix length 200 is greater than 128'
+            assert rows[6][3] == ''
+            assert rows[6][4] == 'p.example.com'
+            for i in (0, 1, 2, 6):
+                assert '_ws.malformed' not in rows[i]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dns_robust.pcap.gz'),
+                    '-Y', 'dns.a6.prefix_len.invalid || dns.rr.opt.bad_length',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.split() == ['4', '5', '6']
+
 
 class TestDissectDoIrp:
     def test_do_irp_protocols(self, cmd_tshark, capture_file, test_env):
@@ -49254,6 +50465,28 @@ class TestDissectDocsisMacmgmt:
         assert 'CMTS DOCSIS Version: DOCSIS 4.0 + FDD + FDX' in stdout
         assert 'CMTS DOCSIS Version: DOCSIS 3.1' in stdout
 
+    def test_docsis_macmgmt_twopass(self, cmd_tshark, capture_file, test_env):
+        '''A DBC-REQ and a REG-RSP-MP message, each in two fragments (frames
+        1-2 and 3-4). The "Reassembled TLV" item is only in the frame that
+        completes a message, in one and two passes; the first fragments
+        point to it with "Reassembled TLV in frame" in the second pass.
+        No frame has an expert info (before "DOCSIS: Fix reassembly items,
+        RNG-RSP TLV length and BPKM length" the second pass also showed
+        the item in the first fragments).'''
+        expected = {
+            (): ['1\t\t', '2\t123402020001030101\t', '3\t\t',
+                 '4\t00050002020001030101\t'],
+            ('-2',): ['1\t\t2', '2\t123402020001030101\t', '3\t\t4',
+                      '4\t00050002020001030101\t'],
+        }
+        for passes, lines in expected.items():
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('docsis_macmgmt_twopass.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-edocsis_mgmt.tlv.reassembled',
+                    '-edocsis_mgmt.tlv.reassembled_in',
+                    '-Y', '!_ws.expert',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == lines
 
 class TestDissectDof:
     '''DOF (Distributed Object Framework) over UDP 3567/5567, TCP 3567,
@@ -49614,6 +50847,35 @@ class TestDissectDof:
                 '352\tSGMP Request Group',
                 '353\tSGMP Request Group Response',
             ]
+
+    def test_dof_robust(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records for dof.dnp.frame 1 and tcp.port 3567 and
+        8567 without addresses (no packet length pointer, no conversation),
+        a DOF tunnel on TCP port 8567 with an unknown DNP version whose
+        TEP Accept has no session, and 20 DOF/UDP packets from new DNP
+        sources announcing the same SID (SID retargeting, which used to
+        walk the whole key table for every packet). None of them is a
+        dissector bug or malformed, the TEP Accept is decoded, and every
+        UDP packet is a DPP Cancel All. In the second pass all of them
+        have the one merged SID ID; the first pass shows each sender's
+        provisional ID, so only the other columns are compared.'''
+        out = []
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dof_robust.pcapng.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.col.info',
+                    '-e_ws.malformed', '-edof.dpp.v2.sid-id',
+                ), encoding='utf-8', env=test_env)
+            out.append([line.split('\t') for line in stdout.splitlines()])
+        assert [f[:3] for f in out[0]] == [f[:3] for f in out[1]]
+        for lines in out:
+            assert len(lines) == 25
+            assert [f[1:] for f in lines[:3]] == [[''] * 3] * 3
+            assert lines[4][1].strip() == 'TEP Accept'
+            assert all(f[1].strip() == 'DPP Cancel All' and f[2] == ''
+                       for f in lines[5:])
+        assert len(set(f[3] for f in out[1][5:])) == 1
+        assert len(set(f[3] for f in out[0][5:])) == 20
 
 
 class TestDissectDoip:
@@ -50938,6 +52200,30 @@ class TestDissectDrda:
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == ['26\t\t', '27\tEXCSQLIMM\t83']
 
+    def test_drda_opcode_table_null_data(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records that call the drda.opcode table entries for
+        TYPDEFNAM (0x002f), CCSIDSBC (0x119c), SQLSTT (0x2414) and SQLCARD
+        (0x2408) with no PDU info (they used to dereference it) use the
+        default type definition name and CCSID: QTDSQL370 is decoded, the
+        CCSID is 1208, the SQL statement is "ABCD" and the SQLCARD group is
+        present; nothing is malformed or has an expert info, in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('drda_null_data.pcap.gz'),
+                    '-Tfields', '-eframe.number',
+                    '-edrda.typdefnam', '-edrda.ccsid', '-edrda.sqlstatement',
+                    '-edrda.sqlcagrp', '-e_ws.malformed', '-e_ws.expert',
+                ), encoding='utf-8', env=test_env)
+            rows = [l.split('\t') for l in stdout.splitlines()]
+            assert len(rows) == 4
+            assert rows[0][1].startswith('QTDSQL370')
+            assert rows[1][2] == '1208'
+            assert rows[2][3] == ',ABCD'
+            assert rows[3][4] == '1'
+            for row in rows:
+                assert row[5] == '' and row[6] == '', row
+
 
 class TestDissectDsi:
     def test_dsi_protocols(self, cmd_tshark, capture_file, test_env):
@@ -51613,6 +52899,47 @@ class TestDissectDtlsCoverage:
             '88\tHTTP\tGET /dtls HTTP/1.1',
             '89\tHTTP\tHTTP/1.1 200 OK',
         ]
+
+    def test_dtls_robust(self, cmd_tshark, capture_file, test_env):
+        '''dtls_robust.pcap.gz, in one and two passes. Frames 1-6 are the
+        ClientHello and ServerHello of three sessions that negotiate a
+        connection ID; frames 7-9 are one tls12_cid record each on a new
+        conversation, in the order of sessions 2, 0, 1, and each is
+        matched to its session by the CID alone (the Connection ID shown
+        is the server CID of that session; "TLS: Look up DTLS connection
+        IDs in a map"). Frames 10-12 hold 1350 one octet fragments of one
+        handshake message in three datagrams: the first 1000 are added to
+        the reassembly, the other 350, all in frame 12, get
+        dtls.handshake.too_many_fragments ("DTLS: Limit the number of
+        fragments of a handshake message").'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dtls_robust.pcap.gz'),
+                    '-Y', 'frame.number >= 7 && frame.number <= 9',
+                    '-Tfields', '-eframe.number', '-edtls.record.connection_id',
+                    '-e_ws.col.info',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '7\t717273\tConnection ID',
+                '8\t5152\tConnection ID',
+                '9\t6162\tConnection ID',
+            ]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dtls_robust.pcap.gz'),
+                    '-Y', 'dtls.handshake.too_many_fragments',
+                    '-Tfields', '-eframe.number', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            lines = stdout.splitlines()
+            assert len(lines) == 1
+            number, messages = lines[0].split('\t')
+            assert number == '12'
+            assert messages.count('Too many fragments in the handshake message,'
+                                  ' fragment not reassembled') == 350
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dtls_robust.pcap.gz'),
+                    '-Y', '_ws.malformed', '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
 
 
 class TestDissectDtp:
@@ -52578,8 +53905,10 @@ class TestDissectDvbS2Bb:
 
     def test_dvb_s2_bb_modeadapt(self, cmd_tshark, capture_file, test_env):
         '''The detected mode adaptation header types, the DVB-S2X MODCOD
-        of frame 3, and the roll-off: frame 32 has roll-off '11', so from
-        there on the conversation shows the low roll-off values.'''
+        of frame 3 (shown without a bit mask since "DVB-S2-BB: Fix ISSY,
+        GSE fragment length and Mode Adaptation mask"), and the roll-off:
+        frame 32 has roll-off '11', so from there on the conversation shows
+        the low roll-off values.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('dvb_s2_bb_coverage.pcap.gz'),
                 '-Y', 'frame.number in {2,3,16,17,18,32,33}',
@@ -52589,7 +53918,7 @@ class TestDissectDvbS2Bb:
         assert [l for l in lines if 'Mode Adaptation Header' in l] == [
             'DVB-S2 Mode Adaptation Header L.%d' % t
             for t in (3, 3, 2, 4, 1, 3, 3)]
-        assert '        11.0 0101 = Modcod indicator: DVBS2X 16APSK 8/15-L(150)' in lines
+        assert '        Modcod indicator: DVBS2X 16APSK 8/15-L(150)' in lines
         assert [l.strip() for l in lines if '= RO:' in l] == [
             '.... ..00 = RO: 0,35 (0)'] * 5 + [
             '.... ..11 = RO: Low rolloff flag (3)',
@@ -52647,7 +53976,10 @@ class TestDissectDvbS2Bb:
         stream per user packet format (UPL 188-192 with short or long
         ISSY and DNP): user packet CRC-8 checks, ISSY and DNP fields, and
         user packets sliced over two or three BBFrames (frame 20 holds no
-        user packet start, SYNCD 0xFFFF).'''
+        user packet start, SYNCD 0xFFFF). The 3 byte ISSY of a user packet
+        completed in the next BBFrame (frames 29 and 31) is the long field
+        since "DVB-S2-BB: Fix ISSY, GSE fragment length and Mode
+        Adaptation mask".'''
         stdout = subprocess.check_output((cmd_tshark, *self.DECODE_DF,
                 '-r', capture_file('dvb_s2_bb_coverage.pcap.gz'),
                 '-Y', 'frame.number >= 19 && frame.number <= 31',
@@ -52668,9 +54000,9 @@ class TestDissectDvbS2Bb:
             '26\t0x04\t2\t0x4010\t\t0\t\t0x00001fff',
             '27\t0x04\t2,1\t0x4110,0x4210\t\t1,2\t\t0x00001fff,0x00001fff',
             '28\t0x05\t2\t\t0x401020\t\t\t0x00001fff',
-            '29\t0x05\t2,1\t0x1020\t0x421020\t\t\t0x00001fff,0x00001fff',
+            '29\t0x05\t2,1\t\t0x411020,0x421020\t\t\t0x00001fff,0x00001fff',
             '30\t0x06\t2\t\t0x401020\t0\t\t0x00001fff',
-            '31\t0x06\t2,1\t0x1020\t0x421020\t1,2\t\t0x00001fff,0x00001fff',
+            '31\t0x06\t2,1\t\t0x411020,0x421020\t1,2\t\t0x00001fff,0x00001fff',
         ]
 
     def test_dvb_s2_bb_heuristic(self, cmd_tshark, capture_file, test_env):
@@ -53784,6 +55116,23 @@ class TestDissectE2ap:
         assert counts['RICcontrolRequest'] == 22
         assert counts['E2setupRequest'] == 12
         assert counts['ErrorIndication'] == 4
+
+    def test_e2ap_exppdu_stats_null(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records for the e2ap.proc.imsg, sout and uout tables
+        (procedure code 1) reach the E2AP procedure dissectors without
+        dissect_e2ap() having run, so there is no stats tap in the private
+        data; it used to be written through. The three records decode as
+        E2setupRequest, E2setupResponse and E2setupFailure, without
+        malformed packets, in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('e2ap_exppdu_stats_null.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.col.info',
+                    '-e_ws.malformed',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\tE2setupRequest\t', '2\tE2setupResponse\t', '3\tE2setupFailure\t',
+            ]
 
 
 class TestDissectEap:
@@ -59443,6 +60792,23 @@ class TestDissectF1ap:
         assert rows == {'UEContextReleaseCommand': '8'}
         assert [l.split()[2] for l in stdout.splitlines()
                 if l.startswith('Total Packets')] == ['687']
+
+    def test_f1ap_exppdu_stats_null(self, cmd_tshark, capture_file, test_env):
+        '''Exported PDU records for the f1ap.proc.imsg, sout and uout tables
+        (procedure code 1) reach the F1AP procedure dissectors without
+        dissect_f1ap() having run, so there is no stats tap in the private
+        data; it used to be written through. The three records decode as
+        F1SetupRequest, F1SetupResponse and F1SetupFailure, without
+        malformed packets, in one and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('f1ap_exppdu_stats_null.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.col.info',
+                    '-e_ws.malformed',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '1\tF1SetupRequest\t', '2\tF1SetupResponse\t', '3\tF1SetupFailure\t',
+            ]
 
 
 class TestDissectF5ethtrailer:
@@ -69860,9 +71226,12 @@ class TestDissectGsmRlcmac:
     def test_gsm_rlcmac_protocols(self, cmd_tshark, capture_file, test_env):
         '''181 frames, 179 of them GSM RLC/MAC and 2 LTE RRC from Packet
         Handover Commands to E-UTRAN; no malformed packets or errors in
-        one and two passes; warnings only for the access burst that no
-        format matches (frame 160) and the control blocks of the wrong
-        coding scheme (161-163).'''
+        one and two passes; warnings only for the 64 octet EGPRS Packet
+        Uplink Ack/Nack in frame 19 (its URBB is longer than 255 bits;
+        "CSN.1: Fix recursive array storage and a few length checks"
+        reports it as not supported), the access burst that no format
+        matches (frame 160) and the control blocks of the wrong coding
+        scheme (161-163).'''
         rows = self._fields(cmd_tshark, capture_file, test_env, '_ws.col.protocol')
         assert len(rows) == 181
         assert [r[1] for r in rows].count('GSM RLC/MAC') == 179
@@ -69873,6 +71242,7 @@ class TestDissectGsmRlcmac:
             rows = self._fields(cmd_tshark, capture_file, test_env, '_ws.expert.message',
                                 extra=passes, flt='_ws.expert')
             assert rows == [
+                ['19', 'STREAM NOT SUPPORTED (URBB)'],
                 ['160', 'Unknown PACCH access burst'],
                 ['161', 'GPRS block with invalid coding scheme (34) for RLC Control'],
                 ['162', 'GPRS block with invalid coding scheme (35) for RLC Control'],
@@ -69995,6 +71365,35 @@ class TestDissectGsmRlcmac:
                             flt='frame.number in {130..132} || frame.number in {159, 176}')
         assert rows == [['130', '31', '', ''], ['131', '', '0', ''], ['132', '', '', '505'],
                         ['159', '55', '4', ''], ['176', '31', '', '']]
+
+    def test_gsm_rlcmac_csn1_fixes(self, cmd_tshark, capture_file, test_env):
+        '''gsm_rlcmac_csn1_fixes.pcapng.gz: the Received Block Bitmap
+        (frames 1, 2) and RAI (frame 3) are 64 bit fields ("GSM RLC/MAC:
+        Use 64-bit fields for the received block bitmap and RAI"; they
+        were truncated to 8 bits). A 23 octet EGPRS Packet Uplink Ack/Nack
+        has an URBB of 128 bits (frame 4); in a 64 octet block (frame 5)
+        the URBB would be longer than 255 bits and is reported as not
+        supported, and an ACKNACK length octet that is longer than the
+        message (frame 7) is a malformed packet, while one that fits
+        (frame 6) is decoded ("CSN.1: Fix recursive array storage and a
+        few length checks"). Run with -2 as well.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('gsm_rlcmac_csn1_fixes.pcapng.gz'),
+                    '-Tfields', '-eframe.number',
+                    '-egsm_rlcmac.received_block_bitmap', '-egsm_rlcmac.rai',
+                    '-egsm_rlcmac.dl.urbb_bitmap', '-e_ws.malformed',
+                    '-e_ws.expert.message', '-E', 'occurrence=f',
+                ), encoding='utf-8', env=test_env)
+            rows = [l.split('\t') for l in stdout.splitlines()]
+            assert len(rows) == 7
+            assert rows[0][1:3] == ['81985529216486895', '']
+            assert rows[1][1] == '81985529216486895'
+            assert rows[2][1:3] == ['', '1250999896491']
+            assert rows[3][3] == '128' and rows[3][4:] == ['', '']
+            assert rows[4][3] == '' and rows[4][4:] == ['', 'STREAM NOT SUPPORTED (URBB)']
+            assert rows[5][3] != '' and rows[5][4:] == ['', '']
+            assert rows[6][4:] == ['_ws.malformed', 'NEED_MORE BITS TO UNPACK (Desc)']
 
 
 class TestDissectGsmRlp:
@@ -72127,6 +73526,43 @@ class TestDissectPfcpSession:
                 '1,1\t001010000000003,001010000000003',
                 '1\t001010000000003',
             ]
+
+
+class TestDissectPfcpMatching:
+    MATCHING_FIELDS = ('-Tfields', '-eframe.number', '-epfcp.response_in', '-epfcp.response_to')
+
+    def test_pfcp_matching_message_type(self, cmd_tshark, capture_file, test_env):
+        '''A response only matches a request of its own type: the Session
+        Modification Response of frame 2 does not answer the Session Report
+        Request of frame 1, which has the same sequence number.'''
+        stdout = subprocess.check_output((cmd_tshark, '-2',
+                '-r', capture_file('pfcp_matching.pcap'),
+                '-Y', 'frame.number <= 4', *self.MATCHING_FIELDS,
+            ), encoding='utf-8', env=test_env)
+        assert stdout.splitlines() == ['1\t\t', '2\t\t', '3\t4\t', '4\t\t3']
+
+    def test_pfcp_matching_both_directions(self, cmd_tshark, capture_file, test_env):
+        '''Both nodes use sequence number 300 at the same time: each
+        response matches the request of its own type, in one and two
+        passes.'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('pfcp_matching.pcap'),
+                '-Y', 'frame.number >= 5 && frame.number <= 8', *self.MATCHING_FIELDS,
+            ), encoding='utf-8', env=test_env)
+        assert stdout.splitlines() == ['5\t\t', '6\t\t', '7\t\t6', '8\t\t5']
+        stdout = subprocess.check_output((cmd_tshark, '-2',
+                '-r', capture_file('pfcp_matching.pcap'),
+                '-Y', 'frame.number >= 5 && frame.number <= 8', *self.MATCHING_FIELDS,
+            ), encoding='utf-8', env=test_env)
+        assert stdout.splitlines() == ['5\t8\t', '6\t7\t', '7\t\t6', '8\t\t5']
+
+    def test_pfcp_matching_version_not_supported(self, cmd_tshark, capture_file, test_env):
+        '''A Version Not Supported Response answers a request of any type.'''
+        stdout = subprocess.check_output((cmd_tshark, '-2',
+                '-r', capture_file('pfcp_matching.pcap'),
+                '-Y', 'frame.number >= 9', *self.MATCHING_FIELDS,
+            ), encoding='utf-8', env=test_env)
+        assert stdout.splitlines() == ['9\t10\t', '10\t\t9']
 
 
 class TestDissectRanapSession:
@@ -90786,10 +92222,11 @@ class TestDissectKerberosCoverage:
 
     def test_kerberos_protocols(self, cmd_tshark, capture_file, features, test_env):
         '''Frame counts: KDC messages over UDP and TCP, DCE/RPC with
-        SPNEGO, LDAP with a SASL layer and CredSSP as Exported PDUs. No
-        malformed packets or errors in one and two passes. Without
-        Kerberos nothing is decrypted and nothing warns; with it only
-        the two PAC checksums that were made wrong warn.'''
+        SPNEGO, LDAP with a SASL layer and CredSSP as Exported PDUs.
+        Frames 49 and 50 contain a literal 'kdc-issued' placeholder rather
+        than BER-encoded AD-KDCIssued, and are malformed when decrypted.
+        Without Kerberos nothing is decrypted and nothing warns; with it
+        the two placeholders and two wrong PAC checksums warn.'''
         cap = capture_file('kerberos_coverage.pcapng.gz')
         stdout = subprocess.check_output((cmd_tshark, '-r', cap, '-Tfields', '-e_ws.col.protocol'),
                 encoding='utf-8', env=test_env)
@@ -90804,18 +92241,23 @@ class TestDissectKerberosCoverage:
             stdout = subprocess.check_output((cmd_tshark, *passes, '-r', cap,
                     '-Y', '_ws.malformed || _ws.expert.severity >= "Error"',
                     '-Tfields', '-eframe.number'), encoding='utf-8', env=test_env)
-            assert count_output(stdout) == 0
+            if not features.have_kerberos:
+                assert count_output(stdout) == 0
+            elif self.kerberos_full(features):
+                assert stdout.split() == ['49', '50']
+            else:
+                assert stdout.split() in ([], ['49', '50'])
             stdout = subprocess.check_output((cmd_tshark, *passes, '-r', cap,
                     '-Y', '_ws.expert.severity >= "Warning"',
                     '-Tfields', '-eframe.number'), encoding='utf-8', env=test_env)
             if not features.have_kerberos:
                 assert count_output(stdout) == 0
             elif self.kerberos_full(features):
-                assert stdout.split() == ['131', '132']
+                assert stdout.split() == ['49', '50', '131', '132']
 
     def test_kerberos_messages(self, cmd_tshark, capture_file, test_env):
-        '''The message types, error codes and the SRT table, with no
-        decryption needed. -2 gives the same answers.'''
+        '''The message types, error codes and SRT table. -2 gives the same
+        answers for the fields that do not require decryption.'''
         cap = capture_file('kerberos_coverage.pcapng.gz')
         for passes in ((), ('-2',)):
             lines = self.kerberos_fields(cmd_tshark, test_env, cap, 'frame.number <= 10', 'frame.number',
@@ -90834,7 +92276,13 @@ class TestDissectKerberosCoverage:
         # index, procedure and calls; the times are not compared
         rows = {l.split()[1]: l.split()[2] for l in stdout.splitlines()
                 if len(l.split()) >= 3 and l.split()[0].isdigit()}
-        assert rows == {'AS-REP': '3', 'AS-ERROR': '4', 'TGS-REP': '5', 'TGS-ERROR': '1'}
+        # An invalid AD-KDCIssued placeholder aborts one TGS exchange when
+        # this build can decrypt the authenticator containing it.
+        malformed = self.kerberos_fields(cmd_tshark, test_env, cap,
+                'frame.number == 49 && _ws.malformed', 'frame.number')
+        tgs_reps = '4' if malformed else '5'
+        assert rows == {'AS-REP': '3', 'AS-ERROR': '4',
+                        'TGS-REP': tgs_reps, 'TGS-ERROR': '1'}
 
     def test_kerberos_padata(self, cmd_tshark, capture_file, test_env):
         '''Pre-authentication data decoded without keys: every type the
@@ -136737,11 +138185,53 @@ class TestDissectSapdiag:
 
 
 class TestDissectSapenqueue:
+    def test_sapenqueue_ni_framing(self, cmd_tshark, capture_file, test_env):
+        '''NI keeps Enqueue messages framed across coalesced and split TCP data.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('sapenqueue_framing.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-e_ws.col.protocol',
+                    '-esapni.length', '-esapenqueue.magic',
+                    '-esapenqueue.opcode', '-esapenqueue.type',
+                    '-etcp.reassembled.length',
+                ), encoding='utf-8', env=test_env)
+            rows = {int(fields[0]): fields[1:]
+                    for fields in (line.split('\t') for line in stdout.splitlines())}
+            assert len(rows) == 16
+            assert rows[4][:2] == ['SAPNI', '8']
+            assert rows[5][:5] == ['SAPENQUEUE', '24', 'abcde123', '6', '0']
+            assert rows[6][:5] == ['SAPENQUEUE', '24,24',
+                                   'abcde123,abcde123', '0,6', '0,0']
+            assert rows[7][0] == 'TCP'
+            assert rows[8] == ['SAPENQUEUE', '24', 'abcde123', '6', '0', '28']
+            assert rows[9][:2] == ['SAPNI', '8']
+            assert rows[10][:2] == ['SAPNI', '8']
+            assert rows[11][:5] == ['SAPENQUEUE', '24', 'abcde123', '6', '0']
+            assert rows[12][:5] == ['SAPENQUEUE', '24', 'abcde123', '6', '2']
+            assert rows[16][:5] == ['SAPENQUEUE', '40,24,24',
+                                    'abcde123,abcde123', '6,6', '0,0']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('sapenqueue_framing.pcap.gz'),
+                    '-Y', 'frame.number == 10', '-Tfields', '-e_ws.col.info',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.strip() == 'Pong message (keep-alive response)'
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('sapenqueue_framing.pcap.gz'),
+                    '-Y', 'frame.number == 16 && sapigs && sapenqueue',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.strip() == '16'
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('sapenqueue_framing.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= 0x00800000',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
+
     def test_sapenqueue_protocols(self, cmd_tshark, capture_file, test_env):
         '''SAP Enqueue Server messages, found by the SAP NI heuristic on
-        TCP 3200 and 40000: 32 SAPENQUEUE frames, the handshakes, one
-        20 byte message with the magic bytes that is not an Enqueue message
-        (the heuristic needs 24 bytes) and is dissected as SAP IGS by port.
+        TCP 3200 and 40000: 33 SAPENQUEUE frames including one 20 byte
+        header-only message, the handshakes, and one SAP IGS message.
         None is malformed or has an error expert info, in one and two
         passes.'''
         for passes in ((), ('-2',)):
@@ -136751,10 +138241,10 @@ class TestDissectSapenqueue:
                 ), encoding='utf-8', env=test_env)
             protocols = stdout.split()
             assert len(protocols) == 46
-            assert protocols.count('SAPENQUEUE') == 32
-            assert protocols.count('SAPIGS') == 2
+            assert protocols.count('SAPENQUEUE') == 33
+            assert protocols.count('SAPIGS') == 1
             assert protocols.count('TCP') == 12
-            assert protocols[35] == 'SAPIGS'
+            assert protocols[35] == 'SAPENQUEUE'
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('sapenqueue_coverage.pcap.gz'),
                     '-Y', '_ws.malformed || _ws.expert.severity >= 0x00800000',
@@ -136763,15 +138253,14 @@ class TestDissectSapenqueue:
             assert count_output(stdout) == 0
 
     def test_sapenqueue_headers(self, cmd_tshark, capture_file, test_env):
-        '''Destination, opcode and type of the messages found through the
-        conversation (the first message of a conversation is read through
-        the heuristic, without the NI length, see README).'''
+        '''Destination, opcode and type for heuristic and conversation packets.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('sapenqueue_coverage.pcap.gz'),
-                '-Y', 'frame.number in {5, 6, 10, 12, 16, 17, 18, 21, 42}',
+                '-Y', 'frame.number in {4, 5, 6, 10, 12, 16, 17, 18, 21, 40, 42}',
                 '-Tfields', '-eframe.number', '-e_ws.col.info',
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == [
+            '4\tDest=CONNECTION_ADMIN,Type=SYNC_REQUEST,Opcode=Keepalive',
             '5\tDest=CONNECTION_ADMIN,Type=SYNC_REQUEST,Opcode=Loopback packet',
             '6\tDest=CONNECTION_ADMIN,Type=SYNC_REQUEST,Opcode=Keepalive',
             '10\tDest=CONNECTION_ADMIN,Type=SYNC_REQUEST,Opcode=Unknown',
@@ -136780,8 +138269,26 @@ class TestDissectSapenqueue:
             '17\tDest=ASYNC_ENQUEUE,Type=ASYNC_REQUEST',
             '18\tDest=STAT_QUERY,Type=SYNC_REQUEST',
             '21\tDest=Unknown,Type=SYNC_REQUEST',
+            '40\tDest=CONNECTION_ADMIN,Type=SYNC_REQUEST,Opcode=Keepalive',
             '42\tDest=CONNECTION_ADMIN,Type=RESPONSE,Opcode=Keepalive',
         ]
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('sapenqueue_coverage.pcap.gz'),
+                    '-Y', 'frame.number in {4, 5, 40, 41}',
+                    '-Tfields', '-eframe.number', '-esapenqueue.magic',
+                    '-esapenqueue.destination', '-esapenqueue.opcode',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                f'{frame}\tabcde123\t6\t{opcode}'
+                for frame, opcode in ((4, 6), (5, 0), (40, 6), (41, 6))
+            ]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('sapenqueue_coverage.pcap.gz'),
+                    '-Y', 'frame.number == 36', '-Tfields',
+                    '-esapenqueue.magic', '-esapenqueue.destination',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.strip() == 'abcde123\t0'
 
     def test_sapenqueue_conn_admin_params(self, cmd_tshark, capture_file, test_env):
         '''Connection admin parameters: every parameter id, and the
@@ -150444,10 +151951,11 @@ class TestDissectTds:
 '''
 
     @staticmethod
-    def tds_fields(cmd_tshark, capture_file, test_env, display_filter, *fields, passes=()):
+    def tds_fields(cmd_tshark, capture_file, test_env, display_filter, *fields, passes=(),
+                   capture='tds_coverage.pcap.gz'):
         '''Runs tshark on the capture and returns the lines of the
         requested fields (the first column is the frame number).'''
-        args = [cmd_tshark, *passes, '-r', capture_file('tds_coverage.pcap.gz'),
+        args = [cmd_tshark, *passes, '-r', capture_file(capture),
                 '-Y', display_filter, '-Tfields', '-eframe.number']
         for field in fields:
             args.append('-e' + field)
@@ -150456,24 +151964,31 @@ class TestDissectTds:
 
     def test_tds_protocols(self, cmd_tshark, capture_file, test_env):
         '''Every frame is TDS, SMP, TLS or an undissected TCP segment (the
-        first packets the heuristic rejects), with no malformed packet or
-        error expert info in one and two passes. The only warning is the
-        cursor name that does not match the declared cursor (frame 111).'''
+        first packets the heuristic rejects) in one and two passes. The only
+        warning is the cursor name that does not match the declared cursor
+        (frame 111) and the only malformed packets and errors are those
+        built for them: a TABNAME table name without parts (frame 207),
+        FEDAUTHINFO option data outside the token (frame 210), a
+        DATACLASSIFICATION index past its list (frame 219) and a vector with
+        more dimensions than values (frame 235).'''
         for passes in ((), ('-2',)):
             lines = self.tds_fields(cmd_tshark, capture_file, test_env, 'frame',
                                     '_ws.col.protocol', passes=passes)
-            assert len(lines) == 200
+            assert len(lines) == 238
             # the TLS version of a Client Hello is known on the second pass
             protocols = [line.split('\t')[1].replace('TLSv1.2', 'TLSv1') for line in lines]
             counts = {p: protocols.count(p) for p in set(protocols)}
-            assert counts == {'TDS': 165, 'TCP': 26, 'SMP': 3, 'TLSv1': 6}
-            assert self.tds_fields(cmd_tshark, capture_file, test_env,
-                                   '_ws.malformed || _ws.expert.severity >= 0x00800000',
-                                   passes=passes) == []
+            assert counts == {'TDS': 203, 'TCP': 26, 'SMP': 3, 'TLSv1': 6}
+            assert self.tds_fields(cmd_tshark, capture_file, test_env, '_ws.malformed',
+                                   passes=passes) == ['207', '210', '219', '235']
             assert self.tds_fields(cmd_tshark, capture_file, test_env,
                                    '_ws.expert.severity >= 0x00600000',
                                    '_ws.expert.message', passes=passes) == [
                 '111\tCursor name other1 does not match current cursor name cur1',
+                '207\tA table name has 1 to 4 parts',
+                '210\tOption data outside the data of the token',
+                '219\tIndex past the end of the list',
+                '235\t4 dimensions of 4 bytes do not fill a value of 20 bytes',
             ]
 
     def test_tds_in_order_two_passes(self, cmd_tshark, capture_file, test_env):
@@ -150577,6 +152092,8 @@ class TestDissectTds:
             '98\t0x00001234',
             '100\t0x05000000', '123\t0x05000000', '131\t0x05000000', '143\t0x05000000',
             '146\t0x05000000', '149\t0x05000000', '154\t0x04020000', '159\t0x04060000',
+            '202\t0x74000004', '212\t0x74000004', '216\t0x74000004', '227\t0x74000004',
+            '232\t0x74000004', '238\t0x74000004',
         ]
 
     def test_tds7_messages(self, cmd_tshark, capture_file, test_env):
@@ -150600,6 +152117,40 @@ class TestDissectTds:
                                'frame.number in {31, 32}', 'tds.type', 'tds.status') == [
             '31\t6\t0x01', '32\t4\t0x03',
         ]
+
+    def test_tds7_column_flags(self, cmd_tshark, capture_file, test_env):
+        '''The Flags of a COLMETADATA column are a little endian USHORT
+        whose bits MS-TDS lists from the least significant one: 0x0009 is
+        nullable with updateable 2, not identity and reserved ODBC bits
+        as decoded before.'''
+        lines = self.tds_fields(cmd_tshark, capture_file, test_env, 'frame.number == 18',
+                                'tds.colmetadata.flags.nullable',
+                                'tds.colmetadata.flags.updateable',
+                                'tds.colmetadata.flags.identity')
+        nullable, updateable, identity = lines[0].split('\t')[1:]
+        assert set(nullable.split(',')) == {'True'}
+        assert set(updateable.split(',')) == {'2'}
+        assert set(identity.split(',')) == {'False'}
+
+    def test_tds7_featureextack(self, cmd_tshark, capture_file, test_env):
+        '''The FEATUREEXTACK token of the login response: the names of the
+        features and the version and state of data classification.'''
+        assert self.tds_fields(cmd_tshark, capture_file, test_env,
+                               'tds.featureextack', 'tds.featureextack.featureid',
+                               'tds.featureextack.dataclassification.version',
+                               'tds.featureextack.dataclassification.enabled') == [
+            '16\t1,9,16,255\t2\tTrue',
+            '212\t9,255\t1\tTrue',
+            '216\t9,255\t2\tTrue',
+            '227\t4,9,255\t2\tTrue',
+            '232\t13,14,255\t\t',
+            '238\t9,255\t2\tTrue',
+        ]
+        out = subprocess.check_output((cmd_tshark, '-r', capture_file('tds_coverage.pcap.gz'),
+                                       '-Y', 'frame.number == 16', '-V'),
+                                      encoding='utf-8', env=test_env)
+        assert 'Feature ID: DataClassification (9)' in out
+        assert 'Feature ID: UserAgent (16)' in out
 
     def test_tds7_result_values(self, cmd_tshark, capture_file, test_env):
         '''Values of the TDS 7.4 result sets: integers, strings, partially
@@ -150634,6 +152185,179 @@ class TestDissectTds:
         assert lines[1].endswith(',@vbin,@txt,@ntx,@img,@imgnull,@ssv')
         assert len(lines[1].split('\t')[3].split(',')) == 44
         assert lines[2] == '40\tnoheaders\t\t@x'
+
+    def test_tds7_returnvalue(self, cmd_tshark, capture_file, test_env):
+        '''RETURNVALUE tokens: an output parameter, the value of a user
+        defined function, and two encrypted values with their
+        CryptoMetadata, one with a custom algorithm. The RETURNSTATUS and
+        DONEPROC tokens after them are dissected.'''
+        for passes in ((), ('-2',)):
+            assert self.tds_fields(cmd_tshark, capture_file, test_env, 'tds.returnvalue',
+                                   'tds.returnvalue.ordinal', 'tds.returnvalue.name',
+                                   'tds.returnvalue.status.output', 'tds.returnvalue.status.udf',
+                                   'tds.type_varbyte.data.int', 'tds.type_varbyte.data.string',
+                                   'tds.cryptometadata.algo', 'tds.cryptometadata.algo_name',
+                                   'tds.cryptometadata.algo_type', 'tds.returnstatus.value',
+                                   passes=passes) == [
+                '204\t1,0,2,3\t@handle,@secret,@custom\tTrue,False,True,True\t'
+                'False,True,False,False\t1\tabc\t2,0\tMyAlgo\t1,2\t0',
+            ]
+        assert self.tds_fields(cmd_tshark, capture_file, test_env,
+                               'frame.number == 204 && tds.doneproc', 'tds.doneproc.curcmd') == [
+            '204\t0x00e0',
+        ]
+
+    def test_tds7_tabname_colinfo(self, cmd_tshark, capture_file, test_env):
+        '''TABNAME and COLINFO tokens of a browse mode result set: table
+        names of 2 and 4 parts, and columns that are a key, renamed, an
+        expression and a hidden key. The row after them is dissected. A
+        table name without parts is an error and the DONE token after it
+        is dissected.'''
+        assert self.tds_fields(cmd_tshark, capture_file, test_env, 'tds.tabname || tds.colinfo',
+                               'tds.tabname.name', 'tds.colinfo.colnum', 'tds.colinfo.tablenum',
+                               'tds.colinfo.status', 'tds.colinfo.colname',
+                               'tds.type_varbyte.data.int', 'tds.done.status') == [
+            '206\tdbo.t1,srv.db.dbo.t2\t1,2,3,4\t1,1,0,2\t0x08,0x20,0x04,0x18\tname\t1,2,3,4\t0x0010',
+            '207\t\t\t\t\t\t\t0x0000',
+        ]
+        assert self.tds_fields(cmd_tshark, capture_file, test_env, 'tds.colinfo.status.hidden == 1',
+                               'tds.colinfo.colnum') == ['206\t1,2,3,4']
+
+    def test_tds7_fedauthinfo(self, cmd_tshark, capture_file, test_env):
+        '''FEDAUTHINFO tokens: the STS URL and SPN for federated
+        authentication and an unknown option, then an option whose data
+        is outside the token (an error) followed by another token.'''
+        assert self.tds_fields(cmd_tshark, capture_file, test_env, 'tds.fedauthinfo',
+                               'tds.fedauthinfo.count', 'tds.fedauthinfo.option.id',
+                               'tds.fedauthinfo.stsurl', 'tds.fedauthinfo.spn',
+                               'tds.fedauthinfo.option.data') == [
+            '209\t3\t0x01,0x02,0x07\thttps://login.example.net/common/oauth2/token\t'
+            'https://database.example.net/\t0102',
+            '210\t1,1\t0x02,0x01\tsts\t\t',
+        ]
+
+    def test_tds7_dataclassification(self, cmd_tshark, capture_file, test_env):
+        '''DATACLASSIFICATION tokens with the version negotiated in the
+        FEATUREEXTACK of each login: without sensitivity ranks in version
+        1 and with them in version 2, the same in one and two passes. A
+        property without a label, an index past the list of labels (an
+        error), and version 2 assumed without a login (a note). The rows
+        after the tokens are dissected.'''
+        for passes in ((), ('-2',)):
+            assert self.tds_fields(cmd_tshark, capture_file, test_env, 'tds.dataclassification',
+                                   'tds.dataclassification.version',
+                                   'tds.dataclassification.label.name',
+                                   'tds.dataclassification.infotype.name',
+                                   'tds.dataclassification.rank',
+                                   'tds.dataclassification.property.label',
+                                   'tds.dataclassification.property.infotype',
+                                   'tds.dataclassification.property.rank',
+                                   'tds.type_varbyte.data.int', passes=passes) == [
+                '214\t1\tConfidential,Public\tCredit Card\t\t0\t0\t\t4111,1',
+                '218\t2\tConfidential,Public\tCredit Card\t30\t0,65535\t0,0\t40,10\t4111,1',
+                '219\t2\tConfidential,Public\tCredit Card\t20\t5\t0\t20\t4111,1',
+                '221\t2\tConfidential,Public\tCredit Card\t0\t1\t65535\t-1\t4111,1',
+            ]
+        assert self.tds_fields(cmd_tshark, capture_file, test_env,
+                               'tds.dataclassification.version.assumed', '_ws.expert.message') == [
+            '221\tData classification was not negotiated in this capture, version 2 assumed',
+        ]
+
+    def test_tds7_prelogin_driver_version(self, cmd_tshark, capture_file, test_env):
+        '''A client PreLogin version below 8.0 is the version of a driver
+        (Microsoft.Data.SqlClient 7.1.2), not of SQL Server. The TDS version
+        comes from the server (16.0, TDS 7.4) and a result set before any
+        LOGINACK is dissected as TDS 7, not TDS 4/5 as before.'''
+        for passes in ((), ('-2',)):
+            assert self.tds_fields(cmd_tshark, capture_file, test_env, 'frame.number == 225',
+                                   'tds.colmetadata.colname', 'tds.type_varbyte.data.int',
+                                   'tds.done.status', passes=passes) == [
+                '225\tcard,id\t4111,1\t0x0010',
+            ]
+
+    def test_tds7_cektable(self, cmd_tshark, capture_file, test_env):
+        '''With column encryption acknowledged in the FEATUREEXTACK, a
+        COLMETADATA token has a CekTable after the count and an encrypted
+        column has CryptoMetadata with the ordinal of its key, in one and
+        two passes. The CekTable is empty without an encrypted column. The
+        rows after them are dissected.'''
+        for passes in ((), ('-2',)):
+            assert self.tds_fields(cmd_tshark, capture_file, test_env, 'tds.cektable',
+                                   'tds.cektable.count', 'tds.cektable.cekid',
+                                   'tds.cektable.keystore_name', 'tds.cektable.key_path',
+                                   'tds.cektable.asymmetric_algo', 'tds.cryptometadata.ordinal',
+                                   'tds.cryptometadata.algo', 'tds.colmetadata.colname',
+                                   'tds.type_varbyte.data.int', 'tds.done.status',
+                                   passes=passes) == [
+                '229\t1\t7\tMSSQL_CERTIFICATE_STORE\tCurrentUser/My/0123ABCD\tRSA_OAEP\t0\t2\t'
+                'ssn,id\t1\t0x0010',
+                '230\t0\t\t\t\t\t\t\tid\t2\t0x0010',
+            ]
+
+    def test_tds7_json_vector(self, cmd_tshark, capture_file, test_env):
+        '''The JSON and VECTOR data types of TDS 7.4: JSON as UTF-8 text in
+        partially length-prefixed chunks, float32 and float16 vectors, NULL
+        values, a vector with more dimensions than values (an error), and
+        both types as RPC parameters. The versions of JSONSUPPORT and
+        VECTORSUPPORT in the FEATUREEXTACK.'''
+        assert self.tds_fields(cmd_tshark, capture_file, test_env, 'frame.number == 232',
+                               'tds.featureextack.json.version',
+                               'tds.featureextack.vector.version') == ['232\t1\t2']
+        for passes in ((), ('-2',)):
+            assert self.tds_fields(cmd_tshark, capture_file, test_env,
+                                   'frame.number >= 234 && frame.number <= 236',
+                                   'tds.colmetadata.vector_dimension_type',
+                                   'tds.type_varbyte.data.string',
+                                   'tds.type_varbyte.vector.dimensions',
+                                   'tds.type_varbyte.vector.value',
+                                   'tds.type_varbyte.data.null',
+                                   'tds.rpc.parameter.name', passes=passes) == [
+                '234\t0x00,0x01\t{"name":"caf\u00e9","tags":[1,2]}\t3,4\t0.5,-1.25,3,1,-2,0.5,65504\t1,1\t',
+                '235\t0x00\t\t4\t\t\t',
+                '236\t\t[true]\t2\t1.5,2.5\t\t@emb,@doc',
+            ]
+
+    def test_tds_tls(self, cmd_tshark, capture_file, test_env):
+        '''TDS in TLS, decrypted with the secrets in tds_tls.pcapng.gz:
+        TDS 7.4 with the TLS 1.2 handshake in PRELOGIN packets, and TDS 8.0
+        (strict encryption, TLS 1.3 with ALPN tds/8.0) with the PRELOGIN in
+        TLS. The decrypted records are dissected as TDS, and the TLS
+        ChangeCipherSpec records, shorter than a TDS header, are not
+        malformed. Nothing in the capture is real traffic.'''
+        for passes in ((), ('-2',)):
+            lines = self.tds_fields(cmd_tshark, capture_file, test_env, 'frame', '_ws.col.protocol',
+                                    'tds.7login.username', 'tds.query', 'tds.type_varbyte.data.int',
+                                    'tds.type_varbyte.data.string', passes=passes, capture='tds_tls.pcapng.gz')
+            # the TLS version of a Client Hello is known on the second pass
+            protocols = ['TLS' if line.split('\t')[1].startswith('TLS') else line.split('\t')[1] for line in lines]
+            assert protocols == ['TDS', 'TDS'] + ['TLS'] * 4 + ['TDS'] * 4 + ['TLS'] * 4 + ['TDS'] * 6
+            values = [line for line in lines if line.split('\t')[2:] != ['', '', '', '']]
+            assert values == [
+                '7\tTDS\ttlsuser\t\t\t', '9\tTDS\t\tselect id, name from t\t\t',
+                '10\tTDS\t\t\t7\ttls',
+                '17\tTDS\ttlsuser\t\t\t', '19\tTDS\t\tselect id, name from t\t\t',
+                '20\tTDS\t\t\t7\ttls',
+            ]
+            args = [cmd_tshark, *passes, '-r', capture_file('tds_tls.pcapng.gz'), '-Y',
+                    '_ws.malformed || _ws.expert.severity >= 0x00600000', '-Tfields', '-eframe.number']
+            assert subprocess.check_output(args, encoding='utf-8', env=test_env, timeout=300) == ''
+
+    def test_tds7_login_featureext(self, cmd_tshark, capture_file, test_env):
+        '''A LOGIN7 of TDS 7.4 with fExtension: the extension holds the
+        offset of the FeatureExt block, whose features are dissected with
+        their versions and the user agent; it was shown as a server name
+        and the block dissected as GSS-API. A file to attach, a new password
+        and NTLM SSPI data whose length is in cbSSPILong.'''
+        for passes in ((), ('-2',)):
+            assert self.tds_fields(cmd_tshark, capture_file, test_env, 'frame.number == 237',
+                                   'tds.7login.servername', 'tds.7login.atchdbfile',
+                                   'tds.7login.changepassword', 'tds.7login.sspi_long',
+                                   'ntlmssp.messagetype', 'tds.7login.featureext_offset',
+                                   'tds.7login.feature.id', 'tds.7login.feature.version',
+                                   'tds.7login.feature.useragent', 'gss-api', passes=passes) == [
+                '237\tsqlhost\tdb.mdf\tN3w\t32\t0x00000001\t224\t16,1,4,9,13,14,11,255\t3,2,1,1\t'
+                '2|MS-MDS|7.1.2|Arm64\t',
+            ]
 
     def test_tds5(self, cmd_tshark, capture_file, test_env):
         '''TDS 4.2 and 5.0 logins, the capability token, cursors named
@@ -179528,6 +181252,30 @@ class TestDissectAcse:
                     '-Tfields', '-eframe.protocols',
                 ), encoding='utf-8', env=test_env, timeout=120)
             assert stdout.strip() == 'exported_pdu:tcap:acse'
+
+    # A CL-ACSE AARQ (aSO-context-name 1.0.9506.2.3) in an Exported PDU
+    # "ses" frame whose user information has three EXTERNALs with an MMS
+    # conclude-RequestPDU: direct reference MMS, no reference, and an
+    # indirect reference (77) that is not a presentation context
+    STALE_EXTERNAL_FRAME = bytes.fromhex(
+        '000c0004736573000000000040003057a423300f0201010604520100013004060251'
+        '013010020103060528ca2202013004060251016130302e020101a0296027a1070605'
+        '28ca220203be1c280b060528ca220201a0028b002804a0028b00280702014da0028b00')
+
+    def test_acse_external_reference_not_kept(self, cmd_tshark, test_env, tmp_path):
+        '''Only the EXTERNAL with a direct reference is dissected as MMS. The
+        others have no reference of their own and must not use the one of
+        the previous EXTERNAL or the aSO-context-name (they were dissected
+        as MMS too).'''
+        pcap = tmp_path / 'acse_stale_external.pcap'
+        frame = self.STALE_EXTERNAL_FRAME
+        pcap.write_bytes(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 262144, 252)
+                         + struct.pack('<IIII', 1, 0, len(frame), len(frame)) + frame)
+        stdout = subprocess.check_output((cmd_tshark, '-r', str(pcap),
+                '-Tfields', '-eframe.protocols', '-eacse.direct_reference',
+                '-eacse.indirect_reference',
+            ), encoding='utf-8', env=test_env, timeout=120)
+        assert stdout.strip() == 'exported_pdu:ses:pres:acse:mms\t1.0.9506.2.1\t77'
 
 
 class TestDissectActrace:

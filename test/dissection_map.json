@@ -710,10 +710,6 @@
    "epan/dissectors/packet-bacapp.c",
    "epan/dissectors/packet-cimetrics.c"
   ],
-  "TestDissectCip": [
-   "epan/dissectors/packet-cip.c",
-   "epan/dissectors/packet-mbtcp.c"
-  ],
   "TestDissectCipMotion": [
    "epan/dissectors/packet-cip.c",
    "epan/dissectors/packet-cipmotion.c"
@@ -724,9 +720,6 @@
   ],
   "TestDissectCiscoErspan": [
    "epan/dissectors/packet-cisco-erspan.c"
-  ],
-  "TestDissectCiscoFpMim": [
-   "epan/dissectors/packet-cisco-fp-mim.c"
   ],
   "TestDissectCiscoMarker": [
    "epan/dissectors/packet-cisco-marker.c"
@@ -770,16 +763,8 @@
    "epan/dissectors/packet-citp.c",
    "epan/dissectors/packet-dmx.c"
   ],
-  "TestDissectCl3": [
-   "epan/dissectors/packet-cl3.c",
-   "epan/dissectors/packet-cl3dcw.c"
-  ],
   "TestDissectCl3dcw": [
    "epan/dissectors/packet-cl3dcw.c"
-  ],
-  "TestDissectClassicstun": [
-   "epan/dissectors/packet-classicstun.c",
-   "epan/dissectors/packet-stun.c"
   ],
   "TestDissectClearcase": [
    "epan/dissectors/packet-clearcase.c",
@@ -796,9 +781,6 @@
    "epan/dissectors/packet-idrp.c",
    "epan/dissectors/packet-ositp.c"
   ],
-  "TestDissectCmip": [
-   "epan/dissectors/packet-cmip.c"
-  ],
   "TestDissectCmp": [
    "epan/dissectors/packet-cmp.c",
    "epan/dissectors/packet-ecmp.c"
@@ -814,15 +796,6 @@
    "epan/dissectors/packet-cnip.c",
    "epan/dissectors/packet-lon.c"
   ],
-  "TestDissectCoap": [
-   "epan/dissectors/packet-cbor.c",
-   "epan/dissectors/packet-coap.c",
-   "epan/dissectors/packet-eap.c",
-   "epan/dissectors/packet-json.c",
-   "epan/dissectors/packet-oscore.c",
-   "epan/dissectors/packet-text-media.c",
-   "epan/dissectors/packet-thread.c"
-  ],
   "TestDissectCoapEap": [
    "epan/dissectors/packet-coap-eap.c",
    "epan/dissectors/packet-eap.c",
@@ -834,15 +807,8 @@
   "TestDissectCollectd": [
    "epan/dissectors/packet-collectd.c"
   ],
-  "TestDissectCommunityIdCoverage": [
-   "epan/dissectors/packet-arp.c",
-   "epan/dissectors/packet-communityid.c"
-  ],
   "TestDissectComponentStatus": [
    "epan/dissectors/packet-componentstatus.c"
-  ],
-  "TestDissectCops": [
-   "epan/dissectors/packet-cops.c"
   ],
   "TestDissectCorosyncTotemnet": [
    "epan/dissectors/packet-corosync-totemnet.c",
@@ -855,42 +821,21 @@
    "epan/dissectors/packet-cose.c",
    "epan/dissectors/packet-edhoc.c"
   ],
-  "TestDissectCosem": [
-   "epan/dissectors/packet-cosem.c"
-  ],
   "TestDissectCoseventcomm": [
    "epan/dissectors/packet-coseventcomm.c",
    "epan/dissectors/packet-giop.c"
-  ],
-  "TestDissectCosine": [
-   "epan/dissectors/packet-arp.c",
-   "epan/dissectors/packet-chdlc.c",
-   "epan/dissectors/packet-cosine.c",
-   "epan/dissectors/packet-ppp.c"
   ],
   "TestDissectCosnaming": [
    "epan/dissectors/packet-cosnaming.c",
    "epan/dissectors/packet-giop.c"
   ],
-  "TestDissectCouchbase": [
-   "epan/dissectors/packet-couchbase.c"
-  ],
-  "TestDissectCp2179": [
-   "epan/dissectors/packet-cp2179.c",
-   "epan/dissectors/packet-rtacser.c"
-  ],
   "TestDissectCpfi": [
    "epan/dissectors/packet-cpfi.c",
+   "epan/dissectors/packet-fc.c",
    "epan/dissectors/packet-user_encap.c"
   ],
   "TestDissectCpha": [
    "epan/dissectors/packet-cpha.c"
-  ],
-  "TestDissectCql": [
-   "epan/dissectors/packet-cql.c"
-  ],
-  "TestDissectCredssp": [
-   "epan/dissectors/packet-credssp.c"
   ],
   "TestDissectCrmf": [
    "epan/dissectors/packet-crmf.c",
@@ -903,9 +848,6 @@
    "epan/dissectors/packet-csn1.c",
    "epan/dissectors/packet-gmr1_bcch.c",
    "epan/dissectors/packet-lte-rrc.c"
-  ],
-  "TestDissectCtdb": [
-   "epan/dissectors/packet-ctdb.c"
   ],
   "TestDissectCups": [
    "epan/dissectors/packet-cups.c",
@@ -923,33 +865,14 @@
    "epan/dissectors/packet-acse.c",
    "epan/dissectors/packet-dap.c"
   ],
-  "TestDissectDarwin": [
-   "epan/dissectors/packet-darwin.c"
-  ],
   "TestDissectData": [
    "epan/dissectors/packet-data.c"
   ],
   "TestDissectDaytime": [
    "epan/dissectors/packet-daytime.c"
   ],
-  "TestDissectDbLsp": [
-   "epan/dissectors/packet-db-lsp.c",
-   "epan/dissectors/packet-pkixalgs.c"
-  ],
-  "TestDissectDbus": [
-   "epan/dissectors/packet-dbus.c"
-  ],
   "TestDissectDcc": [
    "epan/dissectors/packet-dcc.c"
-  ],
-  "TestDissectDccp": [
-   "epan/dissectors/packet-dccp.c",
-   "epan/dissectors/packet-ltp.c",
-   "epan/dissectors/packet-netperfmeter.c"
-  ],
-  "TestDissectDcerpc": [
-   "epan/dissectors/packet-dcerpc-drsuapi.c",
-   "epan/dissectors/packet-dcerpc.c"
   ],
   "TestDissectDcerpcAtsvc": [
    "epan/dissectors/packet-dcerpc-atsvc.c",
@@ -1064,10 +987,6 @@
    "epan/dissectors/packet-dcerpc-fldb.c",
    "epan/dissectors/packet-dcerpc.c"
   ],
-  "TestDissectDcerpcFrsrpc": [
-   "epan/dissectors/packet-dcerpc-frsrpc.c",
-   "epan/dissectors/packet-dcerpc.c"
-  ],
   "TestDissectDcerpcFrstrans": [
    "epan/dissectors/packet-dcerpc-frstrans.c",
    "epan/dissectors/packet-dcerpc.c"
@@ -1080,19 +999,9 @@
    "epan/dissectors/packet-dcerpc-initshutdown.c",
    "epan/dissectors/packet-dcerpc.c"
   ],
-  "TestDissectDcerpcIwbemlevel1login": [
-   "epan/dissectors/packet-dcerpc-iwbemlevel1login.c",
-   "epan/dissectors/packet-dcerpc.c",
-   "epan/dissectors/packet-dcom.c"
-  ],
   "TestDissectDcerpcIwbemloginclientid": [
    "epan/dissectors/packet-dcerpc-iwbemloginclientid.c",
    "epan/dissectors/packet-dcerpc-iwbemloginclientidex.c",
-   "epan/dissectors/packet-dcerpc.c",
-   "epan/dissectors/packet-dcom.c"
-  ],
-  "TestDissectDcerpcIwbemservices": [
-   "epan/dissectors/packet-dcerpc-iwbemservices.c",
    "epan/dissectors/packet-dcerpc.c",
    "epan/dissectors/packet-dcom.c"
   ],
@@ -1102,10 +1011,6 @@
   ],
   "TestDissectDcerpcLsa": [
    "epan/dissectors/packet-dcerpc-lsa.c"
-  ],
-  "TestDissectDcerpcMapi": [
-   "epan/dissectors/packet-dcerpc-mapi.c",
-   "epan/dissectors/packet-dcerpc.c"
   ],
   "TestDissectDcerpcMdssvc": [
    "epan/dissectors/packet-dcerpc-mdssvc.c"
@@ -1118,21 +1023,9 @@
    "epan/dissectors/packet-dcerpc-mgmt.c",
    "epan/dissectors/packet-dcerpc.c"
   ],
-  "TestDissectDcerpcNetlogon": [
-   "epan/dissectors/packet-dcerpc-netlogon.c",
-   "epan/dissectors/packet-dcerpc.c",
-   "epan/dissectors/packet-kerberos.c"
-  ],
   "TestDissectDcerpcNspi": [
    "epan/dissectors/packet-dcerpc-nspi.c",
    "epan/dissectors/packet-dcerpc.c"
-  ],
-  "TestDissectDcerpcNt": [
-   "epan/dissectors/packet-dcerpc-nt.c",
-   "epan/dissectors/packet-dcerpc-samr.c",
-   "epan/dissectors/packet-dcerpc-spoolss.c",
-   "epan/dissectors/packet-dcerpc.c",
-   "epan/dissectors/packet-smb2.c"
   ],
   "TestDissectDcerpcRcg": [
    "epan/dissectors/packet-dcerpc-rcg.c",
@@ -1167,10 +1060,6 @@
    "epan/dissectors/packet-dcerpc-samr.c",
    "epan/dissectors/packet-dcerpc.c"
   ],
-  "TestDissectDcerpcSpoolss": [
-   "epan/dissectors/packet-dcerpc-spoolss.c",
-   "epan/dissectors/packet-dcerpc.c"
-  ],
   "TestDissectDcerpcSrvsvc": [
    "epan/dissectors/packet-dcerpc-srvsvc.c",
    "epan/dissectors/packet-dcerpc.c"
@@ -1203,21 +1092,10 @@
    "epan/dissectors/packet-dcerpc-wzcsvc.c",
    "epan/dissectors/packet-dcerpc.c"
   ],
-  "TestDissectDcm": [
-   "epan/dissectors/packet-dcm.c"
-  ],
-  "TestDissectDcom": [
-   "epan/dissectors/packet-dcerpc.c",
-   "epan/dissectors/packet-dcom-dispatch.c",
-   "epan/dissectors/packet-dcom.c"
-  ],
   "TestDissectDcomIfaces": [
    "epan/dissectors/packet-dcerpc.c",
    "epan/dissectors/packet-dcom-sysact.c",
    "epan/dissectors/packet-dcom-typeinfo.c"
-  ],
-  "TestDissectDcpEtsi": [
-   "epan/dissectors/packet-dcp-etsi.c"
   ],
   "TestDissectDdtp": [
    "epan/dissectors/packet-ddtp.c"
@@ -1244,9 +1122,6 @@
    "epan/dissectors/packet-dect-nwk.c",
    "epan/dissectors/packet-syslog.c"
   ],
-  "TestDissectDectNr": [
-   "epan/dissectors/packet-dect-nr.c"
-  ],
   "TestDissectDectNrTap": [
    "epan/dissectors/packet-dect-nr-tap.c",
    "epan/dissectors/packet-dect-nr.c"
@@ -1264,11 +1139,6 @@
    "epan/dissectors/packet-exported_pdu.c",
    "epan/dissectors/packet-socketcan.c"
   ],
-  "TestDissectDhcp": [
-   "epan/dissectors/file-file.c",
-   "epan/dissectors/packet-dhcp.c",
-   "epan/dissectors/packet-tftp.c"
-  ],
   "TestDissectDhcpFailover": [
    "epan/dissectors/packet-dhcp-failover.c"
   ],
@@ -1276,14 +1146,6 @@
    "epan/dissectors/packet-dhcp.c",
    "epan/dissectors/packet-dhcpv6.c",
    "epan/dissectors/packet-radius.c"
-  ],
-  "TestDissectDiameter": [
-   "epan/dissectors/packet-diameter.c",
-   "epan/dissectors/packet-diameter_3gpp.c",
-   "epan/dissectors/packet-eap.c",
-   "epan/dissectors/packet-gsm_sms.c",
-   "epan/dissectors/packet-p1.c",
-   "epan/dissectors/packet-xml.c"
   ],
   "TestDissectDiffservMplsCommon": [
    "epan/dissectors/packet-diffserv-mpls-common.c",
@@ -1318,9 +1180,6 @@
   "TestDissectDlt": [
    "epan/dissectors/packet-dlt.c"
   ],
-  "TestDissectDmp": [
-   "epan/dissectors/packet-dmp.c"
-  ],
   "TestDissectDmx": [
    "epan/dissectors/packet-dmx.c"
   ],
@@ -1328,24 +1187,11 @@
    "epan/dissectors/packet-dnp.c",
    "plugins/epan/irda/packet-irda.c"
   ],
-  "TestDissectDnsCoverage": [
-   "epan/dissectors/packet-dns.c",
-   "epan/dissectors/packet-ntlmssp.c",
-   "epan/dissectors/packet-spnego.c",
-   "epan/dissectors/packet-tls.c"
-  ],
   "TestDissectDoIrp": [
    "epan/dissectors/packet-do-irp.c"
   ],
   "TestDissectDocsis": [
    "epan/dissectors/packet-docsis.c"
-  ],
-  "TestDissectDocsisMacmgmt": [
-   "epan/dissectors/packet-docsis-macmgmt.c",
-   "epan/dissectors/packet-docsis-tlv.c"
-  ],
-  "TestDissectDof": [
-   "epan/dissectors/packet-dof.c"
   ],
   "TestDissectDoip": [
    "epan/dissectors/packet-doip.c"
@@ -1381,10 +1227,6 @@
   "TestDissectDrbd": [
    "epan/dissectors/packet-drbd.c"
   ],
-  "TestDissectDrda": [
-   "epan/dissectors/packet-drda.c",
-   "epan/dissectors/packet-http.c"
-  ],
   "TestDissectDsi": [
    "epan/dissectors/packet-afp.c",
    "epan/dissectors/packet-dsi.c"
@@ -1398,9 +1240,6 @@
   ],
   "TestDissectDtcpIp": [
    "epan/dissectors/packet-dtcp-ip.c"
-  ],
-  "TestDissectDtlsCoverage": [
-   "epan/dissectors/packet-dtls.c"
   ],
   "TestDissectDtp": [
    "epan/dissectors/packet-dtp.c"
@@ -1485,9 +1324,6 @@
    "epan/dissectors/packet-gtpv2.c",
    "epan/dissectors/packet-nas_5gs.c",
    "epan/dissectors/packet-nas_eps.c"
-  ],
-  "TestDissectE2ap": [
-   "epan/dissectors/packet-e2ap.c"
   ],
   "TestDissectEap": [
    "epan/dissectors/packet-eap.c",
@@ -1724,9 +1560,6 @@
   ],
   "TestDissectExtrememesh": [
    "epan/dissectors/packet-extrememesh.c"
-  ],
-  "TestDissectF1ap": [
-   "epan/dissectors/packet-f1ap.c"
   ],
   "TestDissectF5ethtrailer": [
    "epan/dissectors/packet-exported_pdu.c",
@@ -2182,11 +2015,6 @@
   "TestDissectGsmRUus1": [
    "epan/dissectors/packet-gsm_a_dtap.c",
    "epan/dissectors/packet-gsm_r_uus1.c"
-  ],
-  "TestDissectGsmRlcmac": [
-   "epan/dissectors/packet-gsm_rlcmac.c",
-   "epan/dissectors/packet-lte-rrc.c",
-   "epan/dissectors/packet-rrc.c"
   ],
   "TestDissectGsmRlp": [
    "epan/dissectors/packet-gsm_l2rcop.c",
