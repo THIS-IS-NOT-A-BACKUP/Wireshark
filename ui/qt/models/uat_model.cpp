@@ -667,10 +667,15 @@ bool UatModel::insertRows(int row, int count, const QModelIndex &/*parent*/)
     beginInsertRows(QModelIndex(), row, row);
 
     // Initialize with empty values, caller should use setData to populate it.
+    // A new record is enabled.
     void *record = g_malloc0(uat_->record_size);
     for (int col = 0; col < columnCount(); col++) {
         uat_field_t *field = &uat_->fields[col];
-        field->cb.set(record, "", 0, field->cbdata.set, field->fld_data);
+        if (col == uat_->enabled_field && field->mode == PT_TXTMOD_BOOL) {
+            field->cb.set(record, "true", 4, field->cbdata.set, field->fld_data);
+        } else {
+            field->cb.set(record, "", 0, field->cbdata.set, field->fld_data);
+        }
     }
     uat_insert_record_idx(uat_, row, record);
     if (uat_->free_cb) {
@@ -712,13 +717,13 @@ bool UatModel::removeRows(int row, int count, const QModelIndex &/*parent*/)
     return true;
 }
 
-QModelIndex UatModel::copyRow(QModelIndex original)
+QModelIndex UatModel::copyRow(QModelIndex original, int row)
 {
     if (! original.isValid())
         return QModelIndex();
 
     // The copy is an own record, which comes before the inherited records
-    int newRow = ownRowCount();
+    int newRow = (row < 0) ? ownRowCount() : qMin(row, ownRowCount());
     int srcRow = original.row() >= newRow ? original.row() + 1 : original.row();
 
     beginInsertRows(QModelIndex(), newRow, newRow);
