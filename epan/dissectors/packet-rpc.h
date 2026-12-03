@@ -144,6 +144,7 @@ extern const value_string rpc_auth_flavor[];
 
 WS_DLL_PUBLIC void rpc_init_prog(int proto, uint32_t prog, int ett, size_t nvers,
     const rpc_prog_vers_info *versions);
+WS_DLL_PUBLIC bool rpc_prog_is_registered(uint32_t prog);
 WS_DLL_PUBLIC const char *rpc_proc_name(wmem_allocator_t *allocator, uint32_t prog, uint32_t vers, uint32_t proc);
 WS_DLL_PUBLIC int rpc_prog_hf(uint32_t prog, uint32_t vers);
 
@@ -182,10 +183,10 @@ WS_DLL_PUBLIC unsigned dissect_rpc_uint64(tvbuff_t *tvb,
 
 WS_DLL_PUBLIC unsigned dissect_rpc_indir_call(tvbuff_t *tvb, packet_info *pinfo,
 	proto_tree *tree, unsigned offset, int args_id, uint32_t prog, uint32_t vers,
-	uint32_t proc);
+	uint32_t proc, const rpc_call_info_value *outer_call);
 WS_DLL_PUBLIC unsigned dissect_rpc_indir_reply(tvbuff_t *tvb, packet_info *pinfo,
 	proto_tree *tree, unsigned offset, int result_id, int prog_id, int vers_id,
-	int proc_id);
+	int proc_id, const rpc_call_info_value *outer_call);
 WS_DLL_PUBLIC unsigned dissect_rpc_opaque_auth(tvbuff_t* tvb, proto_tree* tree,
 	unsigned offset, packet_info *pinfo);
 

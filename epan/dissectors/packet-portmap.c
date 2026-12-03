@@ -15,6 +15,7 @@
 #include <epan/packet.h>
 #include <epan/expert.h>
 #include <epan/proto_data.h>
+#include <epan/exceptions.h>
 #include <epan/conversation.h>
 #include <epan/uuid_types.h>
 #include <epan/iana-info.h>
@@ -280,9 +281,49 @@ portmap_leave_nesting(packet_info *pinfo)
 	p_set_proto_depth(pinfo, proto_portmap, p_get_proto_depth(pinfo, proto_portmap) - 1);
 }
 
+/* The nesting is left even when the nested dissector throws, the caller
+   (e.g. RPC over TCP) may go on with the next record in the same frame. */
+static unsigned
+portmap_indir_call(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree,
+	unsigned offset, uint32_t prog, uint32_t vers, uint32_t proc,
+	const rpc_call_info_value *outer_call)
+{
+	volatile unsigned ret = offset;
+
+	TRY {
+		ret = dissect_rpc_indir_call(tvb, pinfo, tree, offset,
+			hf_portmap_args, prog, vers, proc, outer_call);
+	}
+	FINALLY {
+		portmap_leave_nesting(pinfo);
+	}
+	ENDTRY;
+
+	return ret;
+}
+
+static unsigned
+portmap_indir_reply(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree,
+	unsigned offset, const rpc_call_info_value *outer_call)
+{
+	volatile unsigned ret = offset;
+
+	TRY {
+		ret = dissect_rpc_indir_reply(tvb, pinfo, tree, offset,
+			hf_portmap_result, hf_portmap_prog, hf_portmap_version,
+			hf_portmap_proc, outer_call);
+	}
+	FINALLY {
+		portmap_leave_nesting(pinfo);
+	}
+	ENDTRY;
+
+	return ret;
+}
+
 /* Dissect a callit call */
 static int
-dissect_callit_call(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data _U_)
+dissect_callit_call(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data)
 {
 	uint32_t prog, vers, proc;
 	unsigned offset = 0;
@@ -318,16 +359,15 @@ dissect_callit_call(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* d
 	col_set_writable(pinfo->cinfo, -1, false);
 	if (!portmap_enter_nesting(tvb, pinfo, tree, offset))
 		return tvb_captured_length(tvb);
-	offset = dissect_rpc_indir_call(tvb, pinfo, tree, offset,
-		hf_portmap_args, prog, vers, proc);
-	portmap_leave_nesting(pinfo);
+	offset = portmap_indir_call(tvb, pinfo, tree, offset, prog, vers, proc,
+			(const rpc_call_info_value *)data);
 
 	return offset;
 }
 
 /* Dissect a callit reply */
 static int
-dissect_callit_reply(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data _U_)
+dissect_callit_reply(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data)
 {
 	unsigned offset = 0;
 
@@ -341,10 +381,7 @@ dissect_callit_reply(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* 
 	col_set_writable(pinfo->cinfo, -1, false);
 	if (!portmap_enter_nesting(tvb, pinfo, tree, offset))
 		return tvb_captured_length(tvb);
-	offset = dissect_rpc_indir_reply(tvb, pinfo, tree, offset,
-		hf_portmap_result, hf_portmap_prog, hf_portmap_version,
-		hf_portmap_proc);
-	portmap_leave_nesting(pinfo);
+	offset = portmap_indir_reply(tvb, pinfo, tree, offset, (const rpc_call_info_value *)data);
 
 	return offset;
 }
@@ -451,7 +488,7 @@ dissect_rpcb3_dump_reply(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, vo
 
 /* RFC 1833, page 4 */
 static int
-dissect_rpcb_rmtcallres(tvbuff_t *tvb, packet_info *pinfo _U_, proto_tree *tree, void* data _U_)
+dissect_rpcb_rmtcallres(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data)
 {
 	unsigned offset = 0;
 
@@ -465,10 +502,7 @@ dissect_rpcb_rmtcallres(tvbuff_t *tvb, packet_info *pinfo _U_, proto_tree *tree,
 	col_set_writable(pinfo->cinfo, -1, false);
 	if (!portmap_enter_nesting(tvb, pinfo, tree, offset))
 		return tvb_captured_length(tvb);
-	offset = dissect_rpc_indir_reply(tvb, pinfo, tree, offset,
-		hf_portmap_result, hf_portmap_prog, hf_portmap_version,
-		hf_portmap_proc);
-	portmap_leave_nesting(pinfo);
+	offset = portmap_indir_reply(tvb, pinfo, tree, offset, (const rpc_call_info_value *)data);
 
 	return offset;
 }
