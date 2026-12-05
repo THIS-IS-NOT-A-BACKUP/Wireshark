@@ -6382,6 +6382,43 @@ class TestDissectTns:
             ['PYO_AQ_RAW', 'SUB1', 'corr-1', 'tab.priority = 5', '', ''],
         ], rows
 
+    def test_tns_oci_aq(self, cmd_tshark, capture_file, test_env):
+        '''An OCI client's Advanced Queuing calls and their replies are in
+        the native form: fixed-width integers, 8-byte pointers, strings
+        behind a length byte, five ub8 lengths in a dequeue to 11.2, and
+        the payload in an object cell. The RAW and object enqueues and
+        dequeues to 10.2 and 11.2 decode, through the status after each
+        reply.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_oci_aq.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'tns.data_aq.queue || tns.data_aq.msgid',
+            '-T', 'fields',
+            '-e', 'frame.number',
+            '-e', 'tns.data_aq.queue',
+            '-e', 'tns.data_aq.correlation',
+            '-e', 'tns.data_aq.priority',
+            '-e', 'tns.data_aq.expiration',
+            '-e', 'tns.data_aq.payload',
+            '-e', 'tns.data_aq.msgid',
+            '-e', 'tns.data_sta.seq',
+            '-e', '_ws.malformed',
+        ), encoding='utf-8', env=test_env)
+        rows = [r.split('\t') for r in stdout.rstrip('\n').splitlines()]
+        assert rows == [
+            ['5', 'TEST_QUEUE', 'CORR1', '7', '3600', '68656c6c6f204151', '', '', ''],
+            ['6', 'TEST_QUEUE', 'CORR1', '', '', '', '', '', ''],
+            ['7', '', '', '0', '-1', '0000000868656c6c6f204151',
+             '612f9b6d4dcf48e4e060a8c096007eb1', '13', ''],
+            ['12', 'TEST_QUEUE', 'CORR1', '', '', '', '', '', ''],
+            ['13', '', 'CORR1', '7', '3600', '0000000868656c6c6f204151',
+             '6132524374ab5247e060a8c09600a5e0', '13', ''],
+            ['14', 'OBJECT_QUEUE', '', '0', '-1', '8401fe0000000f02c10a046e696e65', '', '', ''],
+            ['15', 'OBJECT_QUEUE', '', '', '', '', '', '', ''],
+            ['16', '', '', '0', '-1', '84010b02c10a046e696e65',
+             '6132856948a31b57e060a8c09600a638', '19', ''],
+        ], rows
+
     def test_tns_oci_10g(self, cmd_tshark, capture_file, test_env):
         '''An OCI 11.2 client's session with a 10g server runs at the
         server's field version, 10.2, though the client's data-type
@@ -103260,15 +103297,15 @@ class TestDissectMbtcp:
     subfunctions, exceptions, request/response matching and reassembly.'''
 
     def test_mbtcp_protocols(self, cmd_tshark, capture_file, test_env):
-        '''345 frames decode without malformed packets or warnings in one
+        '''369 frames decode without malformed packets or warnings in one
         and two passes.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('mbtcp_coverage.pcapng.gz'),
                 '-Tfields', '-e_ws.col.protocol',
             ), encoding='utf-8', env=test_env)
         protocols = [p.strip() for p in stdout.splitlines()]
-        assert len(protocols) == 345
-        assert protocols.count('Modbus/TCP') == 232
+        assert len(protocols) == 369
+        assert protocols.count('Modbus/TCP') == 243
         assert protocols.count('Modbus/UDP') == 62
         assert protocols.count('Modbus/TCP Security') == 16
         assert protocols.count('Modbus RTU') == 21
@@ -103301,6 +103338,33 @@ class TestDissectMbtcp:
                 '226\t1010\t\t32',
                 '227\t1010\t226\t',
                 '228\t1010\t\t',
+            ]
+
+    def test_mbtcp_short_first_segment(self, cmd_tshark, capture_file, test_env):
+        '''A request whose first segment has fewer than 8 octets is
+        reassembled: splits after 3 to 7 octets (frames 237, 350-356) and
+        one octet per segment (frame 368). The requests that follow in the
+        same connection are also dissected (frames 242-245).'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('mbtcp_coverage.pcapng.gz'),
+                    '-Y', 'mbtcp && frame.number in {237, 241..245, 346..369}',
+                    '-Tfields', '-eframe.number', '-embtcp.trans_id',
+                    '-emodbus.func_code', '-emodbus.request_frame',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '237\t1041\t3\t',
+                '241\t1041\t3\t237',
+                '242\t1050\t6\t',
+                '243\t1051\t6\t',
+                '244\t1060\t16\t',
+                '245\t1061\t7\t',
+                '350\t2004\t6\t',
+                '352\t2005\t6\t',
+                '354\t2006\t6\t',
+                '356\t2007\t6\t',
+                '368\t2010\t6\t',
+                '369\t2010\t6\t368',
             ]
 
     def test_mbtcp_read_data(self, cmd_tshark, capture_file, test_env):
@@ -137927,6 +137991,84 @@ class TestDissectRpc:
                     '-e_ws.col.protocol', '-e_ws.malformed',
                 ), encoding='utf-8', env=test_env, timeout=120)
             assert stdout.splitlines() == ['10\tRPC\t', '11\tNFS\t', '12\tNFS\t']
+
+
+class TestDissectRpcGss3:
+    '''RPCSEC_GSS version 3 (RFC 7861) control messages from the synthetic
+    captures rpc_gss3.pcapng.gz (RPCSEC_GSS_CREATE and RPCSEC_GSS_LIST as
+    the RFC has them) and rpc_gss3_violations.pcapng.gz (one RFC rule broken
+    per call). The MICs and checksums are empty, so no keys are needed.'''
+
+    @staticmethod
+    def fields(cmd_tshark, capture_file, test_env, capture, flt, *fields, args=()):
+        return subprocess.check_output((cmd_tshark, *args,
+                '-r', capture_file(capture), '-Y', flt,
+                '-Tfields', '-eframe.number', *fields,
+            ), encoding='utf-8', env=test_env).splitlines()
+
+    def test_rpc_gss3_create(self, cmd_tshark, capture_file, test_env):
+        '''A CREATE with integrity and a LABEL, a PRIVS with two names (the
+        rp_name<> array of the RFC) and an unknown (7) assertion; the reply
+        returns the same assertions and the child handle, which the next
+        DATA and LIST calls use, created in frame 5. No malformed frame or
+        warning, the same in one and two passes.'''
+        for passes in ((), ('-2',)):
+            assert self.fields(cmd_tshark, capture_file, test_env, 'rpc_gss3.pcapng.gz',
+                    'frame.number <= 6', '-erpc.authgss.procedure', '-erpc.authgss.service',
+                    '-erpc.authgss3.assertion.type', '-erpc.authgss3.label.label',
+                    '-erpc.authgss3.privilege.name', '-erpc.authgss3.privilege.value',
+                    '-erpc.authgss3.ext', '-erpc.authgss.context.created_frame',
+                    args=passes) == [
+                '1\t\t\t\t\t\t\t\t', '2\t\t\t\t\t\t\t\t', '3\t\t\t\t\t\t\t\t',
+                '4\t5\t2\t0,1,7\tsystem_u:object_r:nfs_t:s0\tcopy_to_auth,PRIVlocal\t010203\t657874\t',
+                '5\t\t\t0,1,7\tsystem_u:object_r:nfs_t:s0\tcopy_to_auth,PRIVlocal\t010203\t657874\t5',
+                '6\t0\t2\t\t\t\t\t\t5']
+            assert self.fields(cmd_tshark, capture_file, test_env, 'rpc_gss3.pcapng.gz',
+                    '_ws.malformed || _ws.expert.severity >= 0x00600000', args=passes) == []
+
+    def test_rpc_gss3_list(self, cmd_tshark, capture_file, test_env):
+        '''LIST with integrity for LABEL, PRIVS and 9, and the reply with
+        one result of each; LIST with rpc_gss_svc_channel_prot on the child
+        handle, whose arguments and results are not wrapped.'''
+        for passes in ((), ('-2',)):
+            assert self.fields(cmd_tshark, capture_file, test_env, 'rpc_gss3.pcapng.gz',
+                    'frame.number >= 8', '-erpc.authgss.procedure', '-erpc.authgss.service',
+                    '-erpc.authgss3.list_what', '-erpc.authgss3.list_item.type',
+                    '-erpc.authgss3.label.lfs', '-erpc.authgss3.privilege.name', '-erpc.authgss3.ext',
+                    args=passes) == [
+                '8\t6\t2\t0,1,9\t\t\t\t',
+                '9\t\t\t\t0,1,9\t1\tcopy_from_auth\t78797a',
+                '10\t6\t4\t0\t\t\t\t',
+                '11\t\t\t\t0\t\t\t']
+
+    def test_rpc_gss3_violations(self, cmd_tshark, capture_file, test_env):
+        '''Each call breaks a rule of RFC 7861 and gets the expert info for
+        it: version 1 on CREATE, CREATE and LIST without integrity or
+        privacy, multi-principal authentication under integrity, a child
+        handle as the parent of a CREATE, a version 3 call on a version 1
+        handle, an XDR bool of 2, bytes after the arguments, a databody too
+        short for its sequence number, and a PRIVS assertion with a single
+        rp_name, which runs past the databody. The same in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            assert self.fields(cmd_tshark, capture_file, test_env, 'rpc_gss3_violations.pcapng.gz',
+                    'frame.number >= 4', '-e_ws.expert.message',
+                    args=passes) == [
+                '4\tRPCSEC_GSS_CREATE is an RPCSEC_GSS version 3 procedure, but the credential is version 1 (RFC 7861 section 2.4)',
+                '5\t',
+                '6\tRPCSEC_GSS_CREATE must be protected with rpc_gss_svc_integrity or rpc_gss_svc_privacy (RFC 7861 section 2.7)',
+                '7\tRPCSEC_GSS_CREATE must be protected with rpc_gss_svc_integrity or rpc_gss_svc_privacy (RFC 7861 section 2.7)',
+                '8\tRPCSEC_GSS_LIST must be protected with rpc_gss_svc_integrity or rpc_gss_svc_privacy (or rpc_gss_svc_channel_prot) (RFC 7861 section 2.7)',
+                '9\tRPCSEC_GSS_CREATE with multi-principal authentication must use rpc_gss_svc_privacy (RFC 7861 section 2.7.1.1)',
+                '10\t',
+                '11\t',
+                '12\tRPCSEC_GSS_CREATE on the child handle returned in frame 11; a child handle must not be used as a parent (RFC 7861 section 2)',
+                '13\t',
+                '14\tThe handle is used with RPCSEC_GSS version 3, but belongs to version 1 (RFC 7861 section 2.2)',
+                '15\tXDR bool is 2, not 0 or 1 (RFC 4506 section 4.4)',
+                '16\t4 bytes after the end of the rgss3_create_args',
+                '17\tThe databody is 2 bytes, too short for its sequence number',
+                '18\tMalformed Packet (Exception occurred)']
 
 
 class TestDissectRpcrdma:
