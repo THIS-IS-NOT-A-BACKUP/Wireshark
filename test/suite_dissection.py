@@ -3674,6 +3674,24 @@ class TestDissectQuic:
         assert not grep_output(stdout, 'Warns')
         assert not grep_output(stdout, 'Errors')
 
+    def test_quic_migration_zero_length_cid(self, cmd_tshark, capture_file, test_env):
+        '''quic_migration_zero_length_cid.pcapng.gz (aioquic over 127.0.0.1,
+        the TLS secrets are in the capture): the client has a zero-length
+        Connection ID and the server a 20 byte one. After the client moves
+        to a new port, the server packets to that port are found and
+        decrypted, the first one with PATH_CHALLENGE, in one and two
+        passes (#21767).'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('quic_migration_zero_length_cid.pcapng.gz'),
+                    '-Y', 'udp.dstport == 53420',
+                    '-Tfields', '-equic.frame_type', '-e_ws.expert.message',
+                ), encoding='utf-8', env=test_env)
+            rows = [line.split('\t') for line in stdout.splitlines()]
+            assert len(rows) == 2
+            assert rows[0][0].split(',')[0] == '0x000000000000001a'
+            assert all(r[0] and not r[1] for r in rows)
+
     def test_quic_limits_and_passes(self, cmd_tshark, capture_file, test_env):
         '''quic_limits.pcap.gz: eight client ports, one scenario each, with
         Initials protected by the public Initial keys. CRYPTO frames with a
@@ -3894,6 +3912,95 @@ class TestDissectWebTransport:
                 '-r', capture_file('webtransport-moq.pcapng.gz'), '-q', '-zexpert,warn',
             ), encoding='utf-8', env=test_env)
         assert not grep_output(stdout, 'Errors|Warnings')
+
+
+@pytest.mark.parametrize("pass_args", [(), ("-2",)], ids=["one-pass", "two-pass"])
+class TestDissectMasque:
+    '''
+    MASQUE over HTTP/3, generated with tools/generate-masque-capture.py:
+    connect-udp, bound connect-udp, connect-ip and connect-ethernet requests
+    with their capsules and HTTP Datagrams.
+    '''
+    @staticmethod
+    def _fields(cmd_tshark, capture_file, test_env, pass_args, display_filter, *fields,
+                extra=()):
+        command = [cmd_tshark, *pass_args, *extra, '-r', capture_file('masque.pcapng.gz'),
+                   '-Y', display_filter, '-T', 'fields']
+        for field in fields:
+            command.extend(('-e', field))
+        stdout = subprocess.check_output(command, encoding='utf-8', env=test_env)
+        return [line.split('\t') for line in stdout.splitlines()]
+
+    def test_masque_connect_udp(self, cmd_tshark, capture_file, test_env, pass_args):
+        '''The target comes from the URI template; with the preference set,
+        payloads in datagrams and DATAGRAM capsules go to the port's dissector.'''
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args,
+                            'masque.target.host', 'masque.target.host',
+                            'masque.target.port') == [
+            ['192.0.2.53', '53'], ['192.0.2.53', '53'],
+            ['%2A', '']]       # the bound request's wildcard target
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args, 'dns',
+                            'dns.qry.name', 'dns.a') == []
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args, 'dns',
+                            'dns.qry.name', 'dns.a',
+                            extra=('-o', 'masque.try_udp_port:TRUE')) == [
+            ['www.example', ''], ['www.example', '192.0.2.80']]
+
+    def test_masque_bound_udp(self, cmd_tshark, capture_file, test_env, pass_args):
+        '''Compression contexts registered by capsules decode later datagrams.'''
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args,
+                            'capsule.type == 0x11', 'masque.context_id',
+                            'masque.ip.version', 'masque.ip.addr', 'masque.udp.port') == [
+            ['2,4', '0,4', '198.51.100.7', '4000']]
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args,
+                            'http3.datagram && masque.udp.port == 5000',
+                            'masque.context_id', 'masque.ip.addr', 'masque.udp.port') == [
+            # One packet holds all four datagrams.
+            ['2,4,0,6', '203.0.113.9,198.51.100.7', '5000,4000']]
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args,
+                            'masque.context_id.zero || masque.context_id.unknown',
+                            'masque.context_id') == [['2,4,0,6']]
+
+    def test_masque_connect_ip(self, cmd_tshark, capture_file, test_env, pass_args):
+        '''Address, route and DNS configuration capsules, and an IP packet.'''
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args,
+                            'capsule.type == 0x01', 'masque.request_id', 'masque.ip.addr6',
+                            'masque.ip.prefix_length', 'masque.route.start',
+                            'masque.route.end', 'masque.route.ip_protocol',
+                            'masque.dns.auth_domain', 'masque.dns.internal_domain',
+                            'masque.dns.search_domain', 'masque.pref64.prefix_length') == [
+            ['1,2', '2001:db8::10', '32,128', '0.0.0.0', '255.255.255.255', '0',
+             'dns.example', 'corp.example', 'example', '96']]
+        # The outer IP header of the QUIC packet comes first.
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args, 'icmp',
+                            'ip.src', 'ip.dst', 'icmp.type') == [
+            ['192.0.2.1,192.0.2.10', '192.0.2.2,198.51.100.1', '8']]
+
+    def test_masque_connect_ethernet(self, cmd_tshark, capture_file, test_env, pass_args):
+        '''Context ID 0 of connect-ethernet carries an Ethernet frame.'''
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args, 'arp',
+                            'arp.src.proto_ipv4', 'arp.dst.proto_ipv4') == [
+            ['192.0.2.10', '192.0.2.1']]
+
+    def test_masque_quic_proxy(self, cmd_tshark, capture_file, test_env, pass_args):
+        '''QUIC-aware proxying capsules of drafts 09 and 10.'''
+        assert self._fields(cmd_tshark, capture_file, test_env, pass_args,
+                            'masque.qp.sequence || masque.qp.max_ids', '_ws.col.info',
+                            'masque.qp.sequence', 'masque.qp.cid', 'masque.qp.max_ids') == [
+            ['DATA, REGISTER_CLIENT_CID', '0', 'c1c2c3c4', ''],
+            ['DATA, ACK_CLIENT_CID, MAX_CONNECTION_IDS', '0', '', '4']]
+
+    def test_masque_expert(self, cmd_tshark, capture_file, test_env, pass_args):
+        '''Only the misuse of Context ID 0 is a problem.'''
+        stdout = subprocess.check_output((cmd_tshark, *pass_args,
+                '-r', capture_file('masque.pcapng.gz'), '-q', '-zexpert,warn',
+            ), encoding='utf-8', env=test_env)
+        # The second pass also notes that the proxied ping got no reply.
+        rows = [line for line in stdout.splitlines()
+                if ' MASQUE ' in line or ' Capsule ' in line or ' HTTP3 ' in line]
+        assert len(rows) == 1
+        assert 'Context ID 0 cannot be used on a wildcard' in rows[0]
+        assert not grep_output(stdout, 'Errors')
 
 
 @pytest.mark.parametrize("pass_args", [(), ("-2",)], ids=["one-pass", "two-pass"])
@@ -34352,8 +34459,8 @@ class TestDissectCosem:
                 '-Tfields', '-e_ws.col.protocol',
             ), encoding='utf-8', env=test_env)
         protocols = stdout.split()
-        assert len(protocols) == 111
-        assert protocols.count('DLMS/COSEM') == 92
+        assert len(protocols) == 113
+        assert protocols.count('DLMS/COSEM') == 94
         assert protocols.count('DLMS') == 16
         assert protocols.count('TCP') == 3
         for passes in ((), ('-2',)):
@@ -34419,6 +34526,21 @@ class TestDissectCosem:
             'Get-Response-Normal', 'HDLC RNR', 'HDLC DISC', 'HDLC FRMR',
             'HDLC UI', 'Unknown HDLC frame', 'HDLC DISC', 'HDLC DISC',
         ]
+        assert info['112'] == 'Access-Request data.value SAP assignment'
+        assert info['113'] == 'Access-Response'
+
+    def test_cosem_access_date_time(self, cmd_tshark, capture_file, test_env):
+        '''The date-time of an Access-Request and Access-Response is skipped,
+        and the access request specification is read after it.'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('cosem_coverage.pcap.gz'),
+                '-Y', 'frame.number == 112 || frame.number == 113',
+                '-O', 'dlms',
+            ), encoding='utf-8', env=test_env)
+        lines = [l.strip() for l in stdout.splitlines()]
+        assert lines.count('Date-Time (2024/07/04 10:00:00.00)') == 2
+        assert 'Instance Id: SAP assignment (0.0.41.0.0.255)' in lines
+        assert not any('Malformed' in l for l in lines)
 
     def test_cosem_association(self, cmd_tshark, capture_file, test_env):
         '''The ACSE fields and the InitiateRequest and InitiateResponse
@@ -65454,6 +65576,111 @@ class TestDissectFortinetSso:
         assert rows['1'] == ['33', '192.0.2.77', '17']
         assert rows['2'] == ['27', '192.0.2.78', '15']
         assert rows['3'] == ['31', '255.255.255.255', '19']
+
+
+class TestDissectFortinetSsoFortigate:
+    @staticmethod
+    def fgt_fields(cmd_tshark, capture_file, test_env, *fields, extra=()):
+        stdout = subprocess.check_output((cmd_tshark, *extra,
+                '-r', capture_file('fortinet_sso_fortigate.pcap'),
+                '-Tfields', '-eframe.number',
+                *('-e' + f for f in fields),
+            ), encoding='utf-8', env=test_env)
+        return {l.split('\t')[0]: l.split('\t')[1:] for l in stdout.splitlines()}
+
+    def test_fortinet_sso_fortigate_protocols(self, cmd_tshark, capture_file, test_env):
+        '''The Collector Agent to FortiGate connection on TCP port 8000 and
+        on another port (heuristic). The first segment of a message split
+        over two, the handshakes and a connection to port 8000 that carries
+        something else are plain TCP. Nothing is malformed and the only
+        field length flagged is the one shorter than its own header, in
+        one and two passes.'''
+        rows = self.fgt_fields(cmd_tshark, capture_file, test_env, '_ws.col.protocol')
+        assert len(rows) == 30
+        fsso = [str(i) for i in (*range(4, 15), *range(16, 21), 24, 25, 26)]
+        assert [n for n in rows if rows[n][0] == 'FSSO FortiGate'] == fsso
+        assert all(rows[n][0] == 'TCP' for n in rows if n not in fsso)
+        for passes in ((), ('-2',)):
+            rows = self.fgt_fields(cmd_tshark, capture_file, test_env,
+                    extra=(*passes, '-Y', '_ws.malformed || fortinet_sso_fortigate.field.length.invalid'))
+            assert list(rows) == ['20']
+
+    def test_fortinet_sso_fortigate_messages(self, cmd_tshark, capture_file, test_env):
+        '''Message types, also two messages in one segment (frame 14) and
+        one message in two segments (frame 16), the result of the
+        handshake with a refusal flagged, and which side sent each message,
+        the same in one and two passes.'''
+        def frames(display_filter):
+            return list(self.fgt_fields(cmd_tshark, capture_file, test_env,
+                    extra=('-Y', display_filter)))
+        assert frames('fortinet_sso_fortigate.message_type == 0x80') == ['4', '5', '24', '25']
+        assert frames('fortinet_sso_fortigate.message_type == 0x81') == ['17']
+        assert frames('fortinet_sso_fortigate.message_type == 0x82') == ['7', '18']
+        assert frames('fortinet_sso_fortigate.message_type == 0x83') == ['8']
+        assert frames('fortinet_sso_fortigate.message_type == 0x84') == ['9']
+        assert frames('fortinet_sso_fortigate.message_type == 0x85') == ['10', '13', '14', '16']
+        assert frames('fortinet_sso_fortigate.message_type == 0x86') == ['11', '12', '14', '20']
+        assert frames('fortinet_sso_fortigate.message_type == 0x87') == ['6', '26']
+        assert frames('fortinet_sso_fortigate.message_type == 0x9f') == ['19']
+        assert frames('fortinet_sso_fortigate.message_type.unknown') == ['19']
+        assert frames('fortinet_sso_fortigate.logon_event.flag == 0') == ['10', '13', '14', '16']
+        assert frames('fortinet_sso_fortigate.auth.status == 1') == ['6']
+        assert frames('fortinet_sso_fortigate.auth.status == 0') == ['26']
+        assert frames('fortinet_sso_fortigate.auth.refused') == ['26']
+        for passes in ((), ('-2',)):
+            rows = self.fgt_fields(cmd_tshark, capture_file, test_env, 'fortinet_sso_fortigate.sender',
+                    extra=(*passes, '-Y', 'fortinet_sso_fortigate'))
+            assert [n for n in rows if rows[n][0] == '2'] == ['5', '7', '8', '12', '17', '25']
+            assert all(rows[n][0] in ('1', '1,1') for n in rows if n not in ('5', '7', '8', '12', '17', '25'))
+
+    def test_fortinet_sso_fortigate_hello_and_groups(self, cmd_tshark, capture_file, test_env):
+        '''The Collector Agent's HELLO, the request for the groups of the
+        domain and its answer with one group per nested field, and what the
+        Info column says about them.'''
+        rows = self.fgt_fields(cmd_tshark, capture_file, test_env,
+                'fortinet_sso_fortigate.hello.version', 'fortinet_sso_fortigate.hello.name',
+                'fortinet_sso_fortigate.get_ad_info.option', 'fortinet_sso_fortigate.ad_info.group',
+                extra=('-Y', 'fortinet_sso_fortigate'))
+        assert rows['4'] == ['FSSO 5.0.0335', 'FSAE_SERVER_10001', '', '']
+        assert rows['17'] == ['', '', '0x00000000', '']
+        assert rows['18'] == ['', '', '', 'ADMIRALTY/DOMAIN USERS,ADMIRALTY/HIGHLORDS,ADMIRALTY/PEONS,ADMIRALTY/USERS']
+        info = self.fgt_fields(cmd_tshark, capture_file, test_env, '_ws.col.info',
+                extra=('-Y', 'fortinet_sso_fortigate'))
+        assert info['4'] == ['HELLO: FSSO 5.0.0335, FSAE_SERVER_10001']
+        assert info['5'] == ['HELLO: v7.0.3744-3744, FGT60FTK00000000-root']
+        assert info['6'] == ['AUTH: Accepted']
+        assert info['9'] == ['LOGON_INFO: 2 records']
+        assert info['10'] == ['LOGON_EVENT: Logon, 192.0.2.60, ADMIRALTY/HIGHLORD, session 8']
+        assert info['14'] == ['Heartbeat | LOGON_EVENT: Logoff, 192.0.2.60, ADMIRALTY/HIGHLORD, session 8']
+        assert info['16'] == ['LOGON_EVENT: Logon, 192.0.2.51, ADMIRALTY/PEON']
+        assert info['18'] == ['AD_INFO: 4 groups']
+        assert info['26'] == ['AUTH: Refused']
+        rows = self.fgt_fields(cmd_tshark, capture_file, test_env,
+                'fortinet_sso_fortigate.hello.serial_number', 'fortinet_sso_fortigate.hello.vdom',
+                extra=('-Y', 'fortinet_sso_fortigate.message_type == 0x80'))
+        assert rows == {'4': ['', ''], '5': ['FGT60FTK00000000', 'root'],
+                '24': ['', ''], '25': ['FGT60FTK00000000', 'root']}
+
+    def test_fortinet_sso_fortigate_records(self, cmd_tshark, capture_file, test_env):
+        '''Logon records: logon or logoff, address, domain, user and the
+        ports of a Terminal Server user. A user field with the wrong data
+        type (frame 19) is not shown as a user. Each group of a user can be
+        filtered on.'''
+        rows = self.fgt_fields(cmd_tshark, capture_file, test_env,
+                'fortinet_sso_fortigate.record.logon', 'fortinet_sso_fortigate.record.ip',
+                'fortinet_sso_fortigate.record.domain', 'fortinet_sso_fortigate.record.user',
+                'fortinet_sso_fortigate.record.port_range.min', 'fortinet_sso_fortigate.record.port_range.max',
+                extra=('-Y', 'fortinet_sso_fortigate'))
+        assert rows['9'] == ['1,1', '192.0.2.50,192.0.2.60', 'ADMIRALTY,ADMIRALTY', 'ADMINISTRATOR,PEON', '1624', '1823']
+        assert rows['10'] == ['1', '192.0.2.60', 'ADMIRALTY', 'HIGHLORD', '1901', '2100']
+        assert rows['13'] == ['0', '192.0.2.60', 'ADMIRALTY', 'HIGHLORD', '', '']
+        assert rows['14'] == ['0', '192.0.2.60', 'ADMIRALTY', 'HIGHLORD', '1901', '2100']
+        assert rows['16'] == ['1', '192.0.2.51', 'ADMIRALTY', 'PEON', '', '']
+        assert rows['19'] == ['', '', '', '', '', '']
+        rows = self.fgt_fields(cmd_tshark, capture_file, test_env, 'fortinet_sso_fortigate.record.group',
+                extra=('-Y', 'fortinet_sso_fortigate.record.group == "ADMIRALTY/HIGHLORDS"'))
+        assert list(rows) == ['10', '13', '14']
+        assert rows['10'] == ['ADMIRALTY/DOMAIN USERS,ADMIRALTY/HIGHLORDS,ADMIRALTY/USERS']
 
 
 class TestDissectFoundry:
@@ -141362,6 +141589,22 @@ class TestDissectRtps:
             assert rows == ['206\t1\tDATA -> InstanceStateDataResponse',
                             '209\t1\tDATA -> InstanceStateDataResponse']
 
+    def test_rtps_short_last_fragment(self, cmd_tshark, result_file, test_env):
+        '''A 10-octet sample in fragments of 8: the last DATA_FRAG holds
+        2 octets, is the last submessage and has octetsToNextHeader 0.
+        It is valid and is reassembled, in one and two passes (#20971).'''
+        def data_frag(frag_number, data, octets_to_next_header):
+            body = struct.pack('<HH', 0, 28) + struct.pack('>II', 0, 0x00000102)
+            body += struct.pack('<iIIHHI', 0, 1, frag_number, 1, 8, 10) + data
+            return (b'RTPS\x02\x05\x01\x01' + self.PREFIX
+                    + struct.pack('<BBH', 0x16, 0x01, octets_to_next_header) + body)
+        frames = [data_frag(1, b'\x00\x01\x00\x00abcd', 40), data_frag(2, b'ef', 0)]
+        for passes in ((), ('-2',)):
+            out = self._repro(cmd_tshark, result_file, test_env, 'rtps_short_frag.pcap',
+                              frames, *passes, '-Tfields', '-eframe.number',
+                              '-ertps.reassembled.length', '-e_ws.expert.severity')
+            assert out.splitlines() == ['1\t\t', '2\t10\t']
+
     def test_rtps_typecode_overlap(self, cmd_tshark, result_file, test_env):
         '''A typecode whose struct members overlap (all members share one
         nested struct) is rejected instead of costing members^depth work.'''
@@ -153219,6 +153462,17 @@ class TestDissectSomeip:
         assert stdout.splitlines() == [
             '1\t', '2\tNumber of items (1) outside limit 2-3',
             '3\tNumber of items (5) outside limit 2-3']
+
+    def test_someip_udp_message_after_classic_pdu(self, cmd_tshark, test_env, tmp_path):
+        '''A datagram with an AUTOSAR classic PDU (only an ID and a length,
+        here with 8 zero octets of data) and then two SOME/IP messages. The
+        dissector uses the length field to find each message in UDP.'''
+        classic = struct.pack('>II', 0x00000abc, 8) + bytes(8)
+        cap = tmp_path / 'someip.pcap'
+        cap.write_bytes(self.pcap([classic + self.message(1, b'one') + self.message(2, b'two!')]))
+        stdout = subprocess.check_output((cmd_tshark, '-r', str(cap), '-d', 'udp.port==30501,someip',
+                '-Tfields', '-esomeip.methodid'), encoding='utf-8', env=test_env, timeout=120)
+        assert stdout.splitlines() == ['0x0abc,0x0001,0x0002']
 
     def test_someip_tp_keys_differ_in_type_and_version(self, cmd_tshark, capture_file, test_env):
         '''someip_tp_keys.pcap.gz (Exported PDU): three SOME/IP-TP messages
