@@ -65683,6 +65683,106 @@ class TestDissectFortinetSsoFortigate:
         assert rows['10'] == ['ADMIRALTY/DOMAIN USERS,ADMIRALTY/HIGHLORDS,ADMIRALTY/USERS']
 
 
+class TestDissectFortinetSsoTls:
+    @staticmethod
+    def tls_fields(cmd_tshark, capture_file, test_env, capture, display_filter, *fields, extra=()):
+        stdout = subprocess.check_output((cmd_tshark, *extra,
+                '-r', capture_file(capture),
+                '-Y', display_filter + ' || _ws.malformed',
+                '-Tfields', '-eframe.number',
+                *('-e' + f for f in fields),
+            ), encoding='utf-8', env=test_env)
+        return {l.split('\t')[0]: l.split('\t')[1:] for l in stdout.splitlines()}
+
+    def test_fortinet_sso_tls(self, cmd_tshark, capture_file, test_env):
+        '''A TS Agent that sends to the Collector Agent in a TLS 1.3
+        connection with a preshared key, on TCP port 8003. The capture
+        carries the secrets of the session. One message in a TLS record,
+        two messages in one record (frame 17, the Info column shows the
+        last one) and one message over two records (frames 19 and 21),
+        the same in one and two passes.'''
+        keepalive = 'TS Agent keepalive: 192.0.2.20/KEEPALIVE/tsagent_5.0.0335'
+        for passes in ((), ('-2',)):
+            rows = self.tls_fields(cmd_tshark, capture_file, test_env,
+                    'fortinet_sso_tls.pcapng', 'fortinet_sso',
+                    'fortinet_sso.message_kind', 'fortinet_sso.user',
+                    'fortinet_sso.tsagent.session_id', '_ws.col.info', extra=passes)
+            assert rows == {
+                '13': ['4', 'HIGHLORD', '3', 'TS Agent logon: 192.0.2.20/ADMIRALTY/HIGHLORD, session 3'],
+                '15': ['3', '', '', keepalive],
+                '17': ['3,4', 'PEON', '4', 'TS Agent logon: 192.0.2.20/ADMIRALTY/PEON, session 4'],
+                '21': ['5', 'HIGHLORD', '3', 'TS Agent logoff: 192.0.2.20/ADMIRALTY/HIGHLORD, session 3'],
+                '23': ['3', '', '', keepalive],
+            }
+
+    def test_fortinet_sso_fortigate_tls(self, cmd_tshark, capture_file, test_env):
+        '''A FortiGate connected to the Collector Agent in a TLS 1.3
+        connection, on TCP port 8001. The capture carries the secrets of
+        the session. Message types and senders, two messages in one frame
+        (frame 36) and one message over two TLS records (frames 38 and
+        40), the same in one and two passes.'''
+        for passes in ((), ('-2',)):
+            rows = self.tls_fields(cmd_tshark, capture_file, test_env,
+                    'fortinet_sso_fortigate_tls.pcapng', 'fortinet_sso_fortigate',
+                    'fortinet_sso_fortigate.message_type', 'fortinet_sso_fortigate.sender',
+                    '_ws.col.info', extra=passes)
+            assert rows == {
+                '16': ['0x80', '1', 'HELLO: FSSO 5.0.0335, FSAE_SERVER_10001'],
+                '18': ['0x80', '2', 'HELLO: v7.0.3744-3744, FGT60FTK00000000-root'],
+                '20': ['0x87', '1', 'AUTH: Accepted'],
+                '22': ['0x82', '2', 'AD_INFO'],
+                '24': ['0x83', '2', 'GET_LOGON_INFO'],
+                '26': ['0x84', '1', 'LOGON_INFO: 2 records'],
+                '28': ['0x85', '1', 'LOGON_EVENT: Logon, 192.0.2.60, ADMIRALTY/HIGHLORD, session 8'],
+                '30': ['0x86', '1', 'Heartbeat'],
+                '32': ['0x86', '2', 'Heartbeat'],
+                '34': ['0x85', '1', 'LOGON_EVENT: Logoff, 192.0.2.60, ADMIRALTY/HIGHLORD, session 8'],
+                '36': ['0x86,0x85', '1,1', 'Heartbeat | LOGON_EVENT: Logoff, 192.0.2.60, ADMIRALTY/HIGHLORD, session 8'],
+                '40': ['0x85', '1', 'LOGON_EVENT: Logon, 192.0.2.51, ADMIRALTY/PEON'],
+                '42': ['0x81', '2', 'GET_AD_INFO'],
+                '44': ['0x82', '1', 'AD_INFO: 4 groups'],
+            }
+
+
+class TestDissectFortinetSsoIpv6:
+    @staticmethod
+    def v6_fields(cmd_tshark, capture_file, test_env, *fields, extra=()):
+        stdout = subprocess.check_output((cmd_tshark, *extra,
+                '-r', capture_file('fortinet_sso_ipv6.pcap'),
+                '-Y', 'frame.number >= 7',
+                '-Tfields', '-eframe.number',
+                *('-e' + f for f in fields),
+            ), encoding='utf-8', env=test_env)
+        return {l.split('\t')[0]: l.split('\t')[1:] for l in stdout.splitlines()}
+
+    def test_fortinet_sso_fortigate_record_ipv6(self, cmd_tshark, capture_file, test_env):
+        '''A logon record for a user on IPv6 has an IPv6 Address in place of
+        the IP Address (frame 7). One logon event can hold a record of each
+        kind (frame 8). Nothing is malformed.'''
+        for passes in ((), ('-2',)):
+            rows = self.v6_fields(cmd_tshark, capture_file, test_env,
+                    'fortinet_sso_fortigate.record.ipv6', 'fortinet_sso_fortigate.record.ip',
+                    '_ws.col.info', '_ws.malformed', extra=passes)
+            assert rows['7'] == ['2001:db8:9:1::51', '',
+                    'LOGON_EVENT: Logon, 2001:db8:9:1::51, ADMIRALTY/PEON', '']
+            assert rows['8'] == ['2001:db8:9:1::51', '192.0.2.51',
+                    'LOGON_EVENT: Logoff, 2001:db8:9:1::51, ADMIRALTY/PEON: Logoff, 192.0.2.51, ADMIRALTY/PEON', '']
+
+    def test_fortinet_sso_tsagent_ipv6(self, cmd_tshark, capture_file, test_env):
+        '''A TS Agent on a machine with IPv6 addresses puts them after the
+        string of a logon and a logoff (frames 10 and 11), where they are
+        counted in the payload length; the TS Agent fields that follow are
+        decoded as usual. A keepalive has none (frame 9).'''
+        both = '2001:db8:9:1:d4a0:1932:f833:a5b1,2001:db8:9:1:db29:59b1:761a:93e9'
+        rows = self.v6_fields(cmd_tshark, capture_file, test_env,
+                'fortinet_sso.message_kind', 'fortinet_sso.additional_ipv6',
+                'fortinet_sso.payload_length', 'fortinet_sso.user',
+                'fortinet_sso.tsagent.session_id', 'fortinet_sso.tsagent.port_range.min', '_ws.malformed')
+        assert rows['9'] == ['3', '', '37', '', '', '', '']
+        assert rows['10'] == ['4', both, '62', 'HIGHLORD', '2', '1024', '']
+        assert rows['11'] == ['5', both, '62', 'HIGHLORD', '2', '1024', '']
+
+
 class TestDissectFoundry:
     @staticmethod
     def fdp_fields(cmd_tshark, capture_file, test_env, *fields, extra=()):
