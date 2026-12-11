@@ -1008,7 +1008,7 @@ quic_decrypt_header(tvbuff_t *tvb, unsigned pn_offset, quic_hp_cipher *hp_cipher
     tvb_memcpy(tvb, pkn_bytes, pn_offset, pkn_len);
     uint32_t pkt_pkn = 0;
     for (unsigned i = 0; i < pkn_len; i++) {
-        pkt_pkn |= (pkn_bytes[i] ^ mask[1 + i]) << (8 * (pkn_len - 1 - i));
+        pkt_pkn |= (uint32_t)(pkn_bytes[i] ^ mask[1 + i]) << (8 * (pkn_len - 1 - i));
     }
     *first_byte = packet0;
     *pn = pkt_pkn;
@@ -4909,8 +4909,12 @@ dissect_quic_long_header(tvbuff_t *tvb, packet_info *pinfo, proto_tree *quic_tre
                          conn, quic_packet, from_server, &ciphers->pp_cipher, first_byte, quic_packet->pkn_len);
 
     if (!PINFO_FD_VISITED(pinfo) && !quic_packet->decryption.error) {
-        // Packet number is verified to be valid, remember it.
-        *quic_max_packet_number(conn, dgram_info->path_id, from_server, first_byte) = quic_packet->packet_number;
+        // Packet number is verified to be valid, remember it if it is the
+        // largest so far (RFC 9000, Appendix A.3).
+        uint64_t *max_pn = quic_max_packet_number(conn, dgram_info->path_id, from_server, first_byte);
+        if (quic_packet->packet_number > *max_pn) {
+            *max_pn = quic_packet->packet_number;
+        }
 
         // To be able to understand 0-RTT data sent we need to grab the ALPN the client wanted.
         if (long_packet_type == QUIC_LPT_INITIAL) {
@@ -5049,8 +5053,12 @@ dissect_quic_short_header(tvbuff_t *tvb, packet_info *pinfo, proto_tree *quic_tr
                          first_byte, quic_packet->pkn_len);
     if (!PINFO_FD_VISITED(pinfo)) {
         if (!quic_packet->decryption.error) {
-            // Packet number is verified to be valid, remember it.
-            *quic_max_packet_number(conn, dgram_info->path_id, from_server, first_byte) = quic_packet->packet_number;
+            // Packet number is verified to be valid, remember it if it is the
+            // largest so far (RFC 9000, Appendix A.3).
+            uint64_t *max_pn = quic_max_packet_number(conn, dgram_info->path_id, from_server, first_byte);
+            if (quic_packet->packet_number > *max_pn) {
+                *max_pn = quic_packet->packet_number;
+            }
             // pp cipher is verified to be valid, remember if it new.
             quic_set_pp_cipher(&pp_cipher, key_phase, conn, from_server, quic_packet->packet_number);
         } else if (phase_change) {
