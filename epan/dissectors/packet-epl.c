@@ -2117,7 +2117,7 @@ convo_read_req_get(struct epl_convo *convo, packet_info *pinfo, uint8_t SendSequ
 {
 	unsigned i;
 	/* the key is per frame, p_get_proto_data() is keyed by frame already */
-	uint32_t seq_p_key = (ETHERTYPE_EPL_V2 << 16);
+	uint32_t seq_p_key = ((uint32_t)ETHERTYPE_EPL_V2 << 16);
 	struct read_req *req = (struct read_req*)p_get_proto_data(wmem_file_scope(), pinfo, proto_epl, seq_p_key);
 
 	if (req || PINFO_FD_VISITED(pinfo))

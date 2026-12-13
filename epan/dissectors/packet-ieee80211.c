@@ -29700,7 +29700,7 @@ dissect_multi_link_per_sta(tvbuff_t *tvb, packet_info *pinfo _U_,
 
     // Set he capa settings back
     p_set_proto_data(wmem_file_scope(), pinfo, proto_wlan, HE_CHANNEL_WIDTH_KEY,
-                     GINT_TO_POINTER(channel_width_set | (1<<31)));
+                     GUINT_TO_POINTER(channel_width_set | (1U<<31)));
   }
   return len;
 }
@@ -35196,7 +35196,7 @@ dissect_he_capabilities(tvbuff_t *tvb, packet_info *pinfo _U_, proto_tree *tree,
   phy_channel_width_set = tvb_get_uint8(tvb, offset) >> 1;
   /* Save this info so we can refer to it later. It might need to be global */
   p_set_proto_data(wmem_file_scope(), pinfo, proto_wlan, HE_CHANNEL_WIDTH_KEY,
-                   GINT_TO_POINTER(phy_channel_width_set | (1<<31)));
+                   GUINT_TO_POINTER(phy_channel_width_set | (1U<<31)));
 
   phy_cap_tree = proto_tree_add_subtree(tree, tvb, offset, 11, ett_he_phy_capabilities,
                         NULL,
