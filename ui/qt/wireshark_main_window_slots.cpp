@@ -1066,7 +1066,10 @@ void WiresharkMainWindow::updateRecentCaptures()
 
 void WiresharkMainWindow::openRecentCaptureFile(const QString &filename)
 {
-    openCaptureFile(filename);
+    if (!openCaptureFile(filename)) {
+        // Perhaps the file no longer exists; update the recent files lists.
+        WorkspaceState::instance()->checkRecentCaptureFileStatus(filename);
+    }
 }
 
 QString WiresharkMainWindow::commentToMenuText(QString text, int max_len)
@@ -2299,6 +2302,7 @@ void WiresharkMainWindow::copySelectedItems(WiresharkMainWindow::CopySelected se
 void WiresharkMainWindow::findPacket()
 {
     if (! packet_list_->model() || packet_list_->model()->rowCount() < 1) {
+        main_ui_->actionEditFindPacket->setChecked(main_ui_->searchFrame->isVisible());
         return;
     }
     setPreviousFocus();
@@ -3037,6 +3041,7 @@ void WiresharkMainWindow::connectGoMenuActions()
 {
     connect(main_ui_->actionGoGoToPacket, &QAction::triggered, this, [this]() {
         if (! packet_list_->model() || packet_list_->model()->rowCount() < 1) {
+            main_ui_->actionGoGoToPacket->setChecked(main_ui_->goToFrame->isVisible());
             return;
         }
         setPreviousFocus();
