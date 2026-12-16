@@ -6337,6 +6337,34 @@ class TestDissectTns:
             ['', '+00:00:00', '', '', '', '', ''],
         ], rows
 
+    def test_tns_oci111_dty(self, cmd_tshark, capture_file, test_env):
+        '''An OCI client sends Oracle 11.1 the data-type request it sends
+        10g, with no timezone file version, and then the full type table:
+        big-endian 16-bit runs, each ended by a 0, the type, its conversion
+        type, any further types it converts from and the representation.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_oci111_dty.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'tns.data_setdt.ncharset',
+            '-T', 'fields',
+            '-e', 'tns.data_setdt.tzfile_version',
+            '-e', 'tns.data_setdt.ncharset',
+            '-e', 'tns.data_setdt.type',
+            '-e', 'tns.data_setdt.conv_type',
+            '-e', 'tns.data_setdt.conv_source',
+            '-e', 'tns.data_setdt.rep',
+            '-e', 'data.len',
+            '-e', '_ws.malformed',
+        ), encoding='utf-8', env=test_env)
+        (tzfile, ncharset, types, convs, sources, reps, data, malformed) = stdout.rstrip('\n').split('\t')
+        types, convs, sources, reps = (v.split(',') for v in (types, convs, sources, reps))
+        assert (tzfile, ncharset, data, malformed) == ('', '2000', '', '')
+        assert (len(types), len(convs), len(sources), len(reps)) == (321, 301, 50, 301)
+        # types 25 and 26 each convert from one type more
+        assert types[:8] == ['1', '2', '8', '12', '23', '24', '25', '26'], types[:8]
+        assert sources[:2] == ['24', '25'], sources[:2]
+        assert types[-1] == '515', types[-1]
+
     def test_tns_dty_11g(self, cmd_tshark, capture_file, test_env):
         '''A thin client that sets runtime capability 1 sends the time zone
         block and, with 7 runtime capabilities, a timezone file version
@@ -22376,9 +22404,9 @@ class TestDissectBtDht:
                 '-ebt-dht.bencoded.list.terminator',
             ), encoding='utf-8', env=test_env)
         assert stdout.splitlines() == [
-            '11\tError No=201 Msg=A Generic Error Ocurred\te,e,e',
-            '12\tError No=203 Msg=Protocol Error, such as a malformed packet\te,e,e',
-            '13\tError No=204 Msg=\te,e,e',
+            '11\tError No=201 Msg=A Generic Error Ocurred\te,e',
+            '12\tError No=203 Msg=Protocol Error, such as a malformed packet\te,e',
+            '13\tError No=204 Msg=\te,e',
         ]
 
     def test_bt_dht_unterminated_dict(self, cmd_tshark, capture_file, test_env):
@@ -38669,6 +38697,30 @@ class TestDissectDcerpc:
             '408\t404,406,408\t264\tSetValue request, Frag',
             '412\t411,412\t196\tQueryValue response',
         ]
+
+    def test_dcerpc_fragments_of_several_calls_in_frame(self, cmd_tshark, capture_file, test_env):
+        '''Fragments of several calls whose requests (frame 6) or faults
+        (frame 10) start in the same frame share a reassembly ID. Each call
+        gets its own reassembly in one and two passes, and the first
+        fragment of the third request is reassembled in the next frame.'''
+        for passes, reassembled_in in (((), ''), (('-2',), '6,6,7')):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_fragments_one_frame.pcap.gz'),
+                    '-Y', 'dcerpc.fragment',
+                    '-Tfields', '-eframe.number', '-edcerpc.reassembled_in',
+                    '-edcerpc.reassembled.length', '-ewinreg.winreg_OpenKey.keyname',
+                ), encoding='utf-8', env=test_env)
+            assert stdout.splitlines() == [
+                '6\t' + reassembled_in + '\t60,64\tKeyA,KeyBBBB',
+                '7\t\t72\tKeyCCCCCCC',
+                '10\t\t8,16\t',
+            ]
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('dcerpc_fragments_one_frame.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= "Warning"',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env)
+            assert count_output(stdout) == 0
 
     def test_dcerpc_deferred_pointers(self, cmd_tshark, capture_file, test_env):
         '''dcerpc_ptrlist_cubic with a small N: 16 QueryMultipleValues
@@ -68042,8 +68094,8 @@ class TestDissectGbcs:
         '''General block transfer: three blocks with acknowledges are
         reassembled into the GBZ command of frame 32, a single block is
         dissected at once, a streaming block is not completed, and the
-        message that contains a block of its own message id on the second
-        pass is not dissected without end.'''
+        message that contains a block of its own message id is not
+        dissected without end.'''
         rows = self.gbcs_rows(cmd_tshark, capture_file, test_env,
                 'frame.number >= 28 && frame.number <= 36',
                 'gbcs_message.gbt_header.block_number',
@@ -68062,7 +68114,7 @@ class TestDissectGbcs:
             ['33', '1', '0', 'True', 'False', '0', '', '1', 'Response, ECS02 Set ESME Payment Mode to Credit'],
             ['34', '1', '0', 'False', 'True', '0', '', '', 'GBT block 1'],
             ['35', '1', '0', 'True', 'False', '0', '', '1', 'Response, CS06 Activate Firmware'],
-            ['36', '1,1', '0,0', 'True,False', 'False,False', '0,0', '36', '1', 'GBT block 1'],
+            ['36', '1,1', '0,0', 'True,False', 'False,False', '0,0', '', '1', 'GBT block 1'],
         ]
 
     def test_gbcs_tunnel(self, cmd_tshark, capture_file, test_env):
@@ -83278,12 +83330,12 @@ class TestDissectIdmp:
     def test_idmp_twopass_reassembly(self, cmd_tshark, capture_file, test_env):
         '''The review reproducer (capture idmp_twopass.pcap.gz): the final
         segment of the first PDU shares frame 5 with the first segment of
-        the second PDU, which completes in frame 6. On the second pass the
-        reassembly table gives frame 5 the head of the second PDU and
-        process_reassembled_data() returns NULL; that used to be passed to
-        the BER dissector. It now stops: the first pass reassembles both
-        PDUs, the second pass only the second.'''
-        for passes, frames in (((), '5\t9\n6\t9'), (('-2',), '6\t9')):
+        the second PDU, which completes in frame 6. The reassembly table
+        used to give frame 5 the head of the second PDU on the second pass,
+        and process_reassembled_data() returned NULL; that used to be passed
+        to the BER dissector. Each call now gets its own reassembly, so both
+        passes reassemble both PDUs.'''
+        for passes, frames in (((), '5\t9\n6\t9'), (('-2',), '5\t9\n6\t9')):
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('idmp_twopass.pcap.gz'),
                     '-Y', 'idmp.reassembled.length',
@@ -94844,6 +94896,16 @@ class TestDissectIwarpMpa:
         assert rows == [['3', '0x03', '47001 > 47002 Send [last DDP segment]'],
                         ['18', '0x00', '47002 > 47001 Write [last DDP segment]'],
                         ['19', '0x01', '47002 > 47001 Read Request [last DDP segment]']]
+
+    def test_iwarp_mpa_two_sends_in_frame(self, cmd_tshark, capture_file, test_env):
+        '''Frame 13 has two FPDUs, each a complete Send. Both payloads are
+        dissected, and neither is shown as a fragment of a reassembly, in
+        one and two passes.'''
+        for passes in ((), ('-2',)):
+            rows = self._fields(cmd_tshark, capture_file, test_env,
+                                ['data.data', 'iwarp_rdma.send.reassembled_in'],
+                                *passes, '-Y', 'frame.number == 13')
+            assert rows == [['6669727374,7365636f6e64206f6e65', '']]
 
 
 class TestDissectIxiatrailer:
@@ -151913,6 +151975,30 @@ class TestDissectSmbDirect:
         assert self.fields(cmd_tshark, capture_file, test_env, 'iwarp_ddp && !smb_direct',
                            'frame.number') == ['66', '67']
 
+    def test_smb_direct_several_messages_in_frame(self, cmd_tshark, capture_file, test_env):
+        '''smb_direct_multi_message.pcap.gz: three read responses over iWARP,
+        each in two SMB Direct data messages. Frame 9 has the last fragment
+        of the first response and the first fragment of the second, frame 11
+        both fragments of the third. Each response is reassembled, and each
+        fragment is shown as part of its own response, in one and two
+        passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('smb_direct_multi_message.pcap.gz'),
+                    '-Y', 'frame.number >= 8', '-Tfields', '-eframe.number', '-esmb2.msg_id',
+                    '-esmb_direct.reassembled_in',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            rows = [line.split('\t') for line in stdout.splitlines()]
+            assert [r[:2] for r in rows] == [['8', ''], ['9', '1'], ['10', '2'], ['11', '3']]
+            if passes:
+                assert [r[2] for r in rows] == ['9', '10', '', '11']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('smb_direct_multi_message.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= 0x00800000',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            assert stdout == ''
+
 
 class TestDissectSmbLogon:
     '''NETLOGON mailslot protocol (\\MAILSLOT\\NET\\NETLOGON, \\MAILSLOT\\TEMP\\NETLOGON,
@@ -153505,6 +153591,32 @@ class TestDissectSndcp:
                     '-Y', 'frame.number >= 36', '-Tfields', '-eframe.number',
                     '-esndcp.npdu.reassembled.length')
             assert rows == [['36', ''], ['37', '56']]
+
+    def test_sndcp_segments_in_one_frame(self, cmd_tshark, capture_file, test_env):
+        '''uma_sndcp_multi.pcap.gz: SNDCP in LLC UI frames in UMA URLC
+        messages over TCP, several in one TCP segment, all acknowledged mode
+        on NSAPI 5. Frame 4 has a stray segment (no first segment before it),
+        which is not reassembled, and the first segment of an N-PDU
+        reassembled in frame 5; frame 6 has both segments of the next N-PDU.
+        In one and two passes, only the segments of each N-PDU are shown as
+        part of it.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('uma_sndcp_multi.pcap.gz'),
+                    '-Y', 'frame.number >= 4', '-Tfields', '-eframe.number', '-esndcp.f',
+                    '-esndcp.npdu.reassembled.in', '-esndcp.npdu.reassembled.length', '-eudp.srcport',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            rows = [line.split('\t') for line in stdout.splitlines()]
+            assert [[r[0], r[1], r[3], r[4]] for r in rows] == [
+                ['4', 'False,True', '', ''], ['5', 'False', '68', '40101'], ['6', 'True,False', '68', '40102']]
+            if passes:
+                assert [r[2] for r in rows] == ['5', '', '6']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('uma_sndcp_multi.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= 0x00800000',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            assert stdout == ''
 
 
 class TestDissectSndcpXid:
@@ -190559,6 +190671,8 @@ class TestDissectProfinet:
 
     MAIN = 'profinet_coverage.pcapng.gz'
     GSD = 'profinet_coverage_gsd.pcap.gz'
+    RDCP = 'profinet-rdcp-coverage.pcapng.gz'
+    RDCP_MAL = 'profinet-rdcp-malformed.pcapng.gz'
     PROTOCOLS = (('PNIO-AL', 1526), ('PNIO-CM', 596), ('PN-DCP', 293), ('PNIO-RSI', 84), ('PN-SXP', 78),
                  ('PN-MRP', 49), ('PNIO_PS', 59), ('PN-PTCP', 36), ('PN-RT', 30), ('PN-RTC3', 7),
                  ('PN-MRRT', 3), ('PNIOsec', 3), ('PNIO-RSIsec', 6), ('PNIO-ALsec', 6), ('EAP', 2))
@@ -190649,6 +190763,110 @@ class TestDissectProfinet:
         assert len(self.fields(cmd_tshark, capture_file, test_env, self.MAIN, 'pn_dcp.ip_conflict', 'frame.number')) == 3
         assert len(self.fields(cmd_tshark, capture_file, test_env, self.MAIN,
                                'pn_dcp.block_error.unknown', 'frame.number')) == 5
+
+    def test_profinet_rdcp(self, cmd_tshark, capture_file, test_env):
+        '''CIMDCPService Get and Set requests and responses over SXP RTA and
+        TCP, including fragmentation and the surrounding CIM control.'''
+        fields = ('frame.number', 'pn_io.rdcp.block_type',
+                  'pn_io.rdcp.selector_count', 'pn_io.rdcp.block_count')
+        rows = self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                           'pn_io.rdcp', *fields)
+        assert [row[0] for row in rows] == [
+            '1', '2', '3', '4', '5', '6', '7', '8', '10', '11', '15', '16']
+        assert [row[1] for row in rows].count('0x0510') == 3
+        assert [row[1] for row in rows].count('0x0511') == 2
+        assert [row[1] for row in rows].count('0x0512') == 4
+        assert [row[1] for row in rows].count('0x0513') == 3
+        assert [row for row in rows if row[1] == '0x0510'] == [
+            ['1', '0x0510', '4', ''],
+            ['5', '0x0510', '4', ''],
+            ['11', '0x0510', '4', ''],
+        ]
+        assert all(row[3] == '3' for row in rows if row[1] == '0x0511')
+        assert all(row[3] == '4' for row in rows if row[1] == '0x0512')
+        assert all(row[3] == '3' for row in rows if row[1] == '0x0513')
+
+        assert len(self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                               'pn_io.index == 0xf901', 'frame.number')) == 12
+        assert len(self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                               'pn_io.rdcp && tcp', 'frame.number')) == 4
+        assert len(self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                               'pn_io.rdcp && !tcp', 'frame.number')) == 8
+        assert len(self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                               'pn_dcp.suboption_device_nameofstation == "rdcp-device-1"',
+                               'frame.number')) == 6
+        assert len(self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                               'pn_dcp.suboption_ip_ip == 192.0.2.42',
+                               'frame.number')) == 6
+        block_errors = self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                                   'pn_io.rdcp.block_type == 0x0513',
+                                   'pn_dcp.block_error')
+        assert [row[0] for row in block_errors] == ['0,0,7', '0,0,7', '0,0,7']
+
+        control = self.fields(
+            cmd_tshark, capture_file, test_env, self.RDCP,
+            'pn_io.cim_capabilities.capability_id == 4',
+            'frame.number', 'pn_io.cim_control_command',
+            'pn_io.cim_capabilities.cap_namespace_format')
+        assert control == [
+            ['13', '0x0010', '0x00'],
+            ['17', '0x0018', '0x00'],
+        ]
+
+        for passes in ((), ('-2',)):
+            assert self.fields(
+                cmd_tshark, capture_file, test_env, self.RDCP,
+                '_ws.malformed || _ws.expert.severity >= 0x00800000',
+                'frame.number', passes=passes) == []
+        one = self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                          'pn_sxp || pn_io || pn_dcp',
+                          'frame.number', '_ws.col.Protocol', '_ws.col.Info')
+        two = self.fields(cmd_tshark, capture_file, test_env, self.RDCP,
+                          'pn_sxp || pn_io || pn_dcp',
+                          'frame.number', '_ws.col.Protocol', '_ws.col.Info',
+                          passes=('-2',))
+        assert one == two
+
+    def test_profinet_rdcp_malformed(self, cmd_tshark, capture_file, test_env):
+        '''Malformed CIMDCPService headers, payloads and record contexts stop
+        at bounded data and report deterministic expert information.'''
+        expected = {
+            'pn_io.rdcp.block_length_invalid': ['2', '11'],
+            'pn_io.rdcp.version_invalid': ['3', '4'],
+            'pn_io.rdcp.padding_invalid': ['5'],
+            'pn_io.rdcp.selector_length_invalid': ['6', '7'],
+            'pn_io.rdcp.block_type_invalid': ['12', '13', '14', '15', '18'],
+            'pn_dcp.block_error.parse': ['8', '9', '10', '16'],
+        }
+        for field, frame_numbers in expected.items():
+            rows = self.fields(cmd_tshark, capture_file, test_env, self.RDCP_MAL,
+                               field, 'frame.number')
+            assert [row[0] for row in rows] == frame_numbers, field
+
+        malformed = self.fields(
+            cmd_tshark, capture_file, test_env, self.RDCP_MAL,
+            '_ws.malformed', 'frame.number')
+        assert [row[0] for row in malformed] == ['1', '2', '6', '7', '11']
+
+        stdout = subprocess.check_output(
+            (cmd_tshark, '-r', capture_file(self.RDCP_MAL),
+             '-Tfields', '-eframe.number'),
+            encoding='utf-8', env=test_env, timeout=300)
+        assert stdout.splitlines() == [str(number) for number in range(1, 19)]
+
+        for passes in ((), ('-2',)):
+            rows = self.fields(
+                cmd_tshark, capture_file, test_env, self.RDCP_MAL,
+                '_ws.expert', 'frame.number', passes=passes)
+            assert len(rows) >= 17
+        one = self.fields(cmd_tshark, capture_file, test_env, self.RDCP_MAL,
+                          'pn_sxp || pn_io || pn_dcp',
+                          'frame.number', '_ws.col.Protocol', '_ws.col.Info')
+        two = self.fields(cmd_tshark, capture_file, test_env, self.RDCP_MAL,
+                          'pn_sxp || pn_io || pn_dcp',
+                          'frame.number', '_ws.col.Protocol', '_ws.col.Info',
+                          passes=('-2',))
+        assert one == two
 
     def test_profinet_ptcp_mrp(self, cmd_tshark, capture_file, test_env):
         '''PTCP announce, follow-up, delay and sync PDUs, MRP test, topology
@@ -190743,6 +190961,29 @@ class TestDissectProfinet:
                            '_ws.malformed || _ws.expert.severity >= 0x00800000', 'frame.number',
                            opts=('-o', 'pn_io.pnio_ps_networkpath:' + str(gsd)))
         assert rows == []
+
+    def test_profinet_rsi_segments_in_one_frame(self, cmd_tshark, capture_file, test_env):
+        '''profinet_rsi_amsdu.pcap.gz: RSI requests in two segments, sent in
+        IEEE 802.11 A-MSDUs. Frame 2 has the last segment of a read request
+        and the first segment of a write request, frame 4 both segments of
+        another read request. Each request is reassembled, and each segment
+        is shown as part of its own request, without dissector bugs, in one
+        and two passes.'''
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('profinet_rsi_amsdu.pcap.gz'),
+                    '-Tfields', '-eframe.number', '-epn_rsi.data_payload', '-epn_rsi.reassembled_in',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            rows = [line.split('\t') for line in stdout.splitlines()]
+            assert [r[0] for r in rows if r[1]] == ['2', '3', '4']
+            if passes:
+                assert [r[2] for r in rows] == ['2', '3', '', '4']
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('profinet_rsi_amsdu.pcap.gz'),
+                    '-Y', '_ws.malformed || _ws.expert.severity >= 0x00800000',
+                    '-Tfields', '-eframe.number',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            assert stdout == ''
 
 
 class TestDissectProfinetCba:
