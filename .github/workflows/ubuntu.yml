@@ -14,7 +14,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install deps
-        run: sudo tools/os_setup/debian-setup.sh --install-all python3-pip -y
+        run: sudo tools/os_setup/debian-setup.sh --install-all -y
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install pytest
+        run: pip install pytest pytest-xdist
       - name: Mkdir
         run: mkdir build
       - name: Cmake
@@ -26,12 +32,6 @@ jobs:
       - name: Build test-programs
         run: ninja test-programs
         working-directory: build
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.10"
-      - name: Install pytest
-        run: pip install pytest pytest-xdist
       - name: Run tests
         run: pytest
         working-directory: build

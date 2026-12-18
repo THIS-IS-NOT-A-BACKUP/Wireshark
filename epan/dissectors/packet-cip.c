@@ -348,6 +348,7 @@ static int hf_cip_seg_schedule;
 static int hf_cip_seg_fixed_tag;
 static int hf_cip_seg_prod_inhibit_time;
 static int hf_cip_seg_prod_inhibit_time_us;
+static int hf_cip_seg_session_id;
 static int hf_cip_seg_network_size;
 static int hf_cip_seg_network_subtype;
 static int hf_cip_seg_safety_format;
@@ -1402,6 +1403,7 @@ static const value_string cip_network_segment_type_vals[] = {
    {CI_NETWORK_SEG_PROD_INHI,    "Production Inhibit Time in Milliseconds"},
    {CI_NETWORK_SEG_SAFETY,       "Safety Segment"},
    {CI_NETWORK_SEG_PROD_INHI_US, "Production Inhibit Time in Microseconds"},
+   {CI_NETWORK_SEG_SESSION_ID,   "User Authentication Session ID"},
    {CI_NETWORK_SEG_EXTENDED,     "Extended Network Segment"},
 
    { 0,                          NULL }
@@ -5026,8 +5028,8 @@ static int dissect_file_directory(packet_info *pinfo, proto_tree *tree, proto_it
 static int dissect_file_revision(packet_info *pinfo _U_, proto_tree *tree, proto_item *item _U_, tvbuff_t *tvb,
    int offset, int total_len _U_)
 {
-   guint8 major = tvb_get_uint8(tvb, offset);
-   guint8 minor = tvb_get_uint8(tvb, offset + 1);
+   uint8_t major = tvb_get_uint8(tvb, offset);
+   uint8_t minor = tvb_get_uint8(tvb, offset + 1);
 
    proto_item* ti;
    proto_tree* rev_tree;
@@ -6408,6 +6410,28 @@ static int dissect_segment_network_production_inhibit_us(tvbuff_t *tvb, int offs
    return (data_words * 2) + 2;
 }
 
+static int dissect_segment_network_user_authentication_session_id(tvbuff_t *tvb, int offset, bool generate, proto_tree *net_tree)
+{
+   const int length_offset = offset + 1;
+   const int session_id_offset = offset + 2;
+
+   const int data_words = tvb_get_uint8(tvb, length_offset);
+   const int data_bytes = data_words * 2;
+
+   if (generate)
+   {
+      proto_item *it = proto_tree_add_uint(net_tree, hf_cip_seg_network_size, tvb, 0, 0, data_words);
+      proto_item_set_generated(it);
+   }
+   else
+   {
+      proto_tree_add_item(net_tree, hf_cip_seg_network_size, tvb, length_offset, 1, ENC_LITTLE_ENDIAN);
+      proto_tree_add_item(net_tree, hf_cip_seg_session_id, tvb, session_id_offset, data_bytes, ENC_NA);
+   }
+
+   return data_bytes + 2;
+}
+
 static int dissect_segment_symbolic(tvbuff_t *tvb, packet_info* pinfo, proto_tree *path_seg_tree,
    proto_item *path_seg_item, proto_item *epath_item,
    int offset, bool generate)
@@ -7172,6 +7196,11 @@ static int dissect_segment_network(packet_info* pinfo, tvbuff_t* tvb, int offset
       segment_len = dissect_segment_network_production_inhibit_us(tvb, offset, generate, path_seg_tree);
       break;
 
+   case CI_NETWORK_SEG_SESSION_ID:
+      segment_len = dissect_segment_network_user_authentication_session_id(tvb, offset, generate, path_seg_tree);
+      proto_item_append_text(epath_item, "[User Authentication Session ID]");
+      break;
+
    case CI_NETWORK_SEG_EXTENDED:
       segment_len = dissect_segment_network_extended(pinfo, epath_item, tvb, offset, generate, path_seg_tree);
       proto_item_append_text(epath_item, "[Network]");
@@ -7738,8 +7767,8 @@ int dissect_cip_string_type(packet_info *pinfo, proto_tree *tree, proto_item *it
 
 static int dissect_cip_stringi(packet_info* pinfo, proto_tree* tree, tvbuff_t* tvb, int offset, const char* name)
 {
-   guint32 num_entries = 0;
-   gint start_offset = offset;
+   uint32_t num_entries = 0;
+   int start_offset = offset;
 
    proto_item* ti;
    proto_tree* stringi_tree;
@@ -7761,9 +7790,9 @@ static int dissect_cip_stringi(packet_info* pinfo, proto_tree* tree, tvbuff_t* t
    offset += 1;
 
    /* Loop through entries */
-   for (guint32 i = 0; i < num_entries; ++i)
+   for (uint32_t i = 0; i < num_entries; ++i)
    {
-      gint entry_start = offset;
+      int entry_start = offset;
 
       proto_item* entry_ti;
       proto_tree* entry_tree;
@@ -7779,7 +7808,7 @@ static int dissect_cip_stringi(packet_info* pinfo, proto_tree* tree, tvbuff_t* t
       offset += 3;
 
       /* DataType (1 byte) */
-      guint8 string_type = tvb_get_uint8(tvb, offset);
+      uint8_t string_type = tvb_get_uint8(tvb, offset);
       proto_tree_add_item(entry_tree, hf_stringi_data_type, tvb, offset, 1, ENC_LITTLE_ENDIAN);
 
       /* Validate string_type */
@@ -11353,6 +11382,7 @@ proto_register_cip(void)
       { &hf_cip_network_seg_type, { "Network Segment Type", "cip.network_segment.type", FT_UINT8, BASE_DEC, VALS(cip_network_segment_type_vals), CI_NETWORK_SEG_TYPE_MASK, NULL, HFILL }},
       { &hf_cip_seg_schedule, { "Multiplier/Phase", "cip.network_segment.schedule", FT_UINT8, BASE_HEX, NULL, 0, NULL, HFILL }},
       { &hf_cip_seg_fixed_tag, { "Fixed Tag", "cip.network_segment.fixed_tag", FT_UINT8, BASE_HEX, NULL, 0, NULL, HFILL }},
+      { &hf_cip_seg_session_id, { "User Authentication Session ID", "cip.network_segment.user_authentication_session_id", FT_BYTES, BASE_NONE, NULL, 0, NULL, HFILL }},
       { &hf_cip_seg_prod_inhibit_time, { "Production Inhibit Time (ms)", "cip.network_segment.prod_inhibit", FT_UINT8, BASE_DEC, NULL, 0, NULL, HFILL }},
       { &hf_cip_seg_prod_inhibit_time_us, { "Production Inhibit Time (us)", "cip.network_segment.prod_inhibit", FT_UINT32, BASE_DEC, NULL, 0, NULL, HFILL } },
       { &hf_cip_seg_network_size, { "Network Segment Length", "cip.network_segment.length", FT_UINT8, BASE_DEC|BASE_UNIT_STRING, UNS(&units_word_words), 0, NULL, HFILL }},
