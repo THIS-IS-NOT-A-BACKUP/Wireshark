@@ -19,7 +19,6 @@
 #include <epan/proto.h>
 #include <epan/register.h>
 #include <epan/stat_groups.h>
-#include <epan/dissectors/dissectors-groups.h>
 
 #define ENUM(arg) { #arg, arg }
 
@@ -490,7 +489,6 @@ static ws_enum_t const all_enums[] = {
     ENUM(PROTOCOL_GROUP_BLUETOOTH),
     ENUM(PROTOCOL_GROUP_GAMES),
     ENUM(PROTOCOL_GROUP_MAX),
-    ENUM(PROTOCOL_GROUP_MOBILE_2G_CDMA),
     ENUM(PROTOCOL_GROUP_NONE),
     ENUM(PROTOCOL_GROUP_ZIGBEE),
     ENUM(PROTO_CHECKSUM_E_BAD),
