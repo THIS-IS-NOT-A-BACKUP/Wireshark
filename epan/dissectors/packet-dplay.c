@@ -10,13 +10,6 @@
  *
  */
 
-/* AI Generated:
- * The DirectPlay protocol is a legacy networking protocol primarily used for low-latency,
- * peer-to-peer communication in older multiplayer PC games. It handles message delivery,
- *  session management, and player-related functions like enumeration and data exchange.
- * Key features include reliable and unreliable message delivery, congestion control,
- *  and support for both UDP and newer features like IP v6
-*/
 #include "config.h"
 
 
@@ -25,8 +18,6 @@
 #include <epan/exceptions.h>
 #include <epan/expert.h>
 #include <epan/tfs.h>
-#include <wsutil/array.h>
-#include "dissectors.h"
 #include "packet-smb-common.h"
 
 /* function declarations */
@@ -1647,18 +1638,11 @@ void proto_register_dplay(void)
 
     expert_module_t *expert_dplay;
 
-    proto_dplay = proto_register_protocol("DirectPlay Protocol", "DPLAY", "dplay");
+    proto_dplay = proto_register_protocol ("DirectPlay Protocol", "DPLAY", "dplay");
     proto_register_field_array(proto_dplay, hf, array_length(hf));
     proto_register_subtree_array(ett, array_length(ett));
     expert_dplay = expert_register_protocol(proto_dplay);
     expert_register_field_array(expert_dplay, ei, array_length(ei));
-}
-
-dissector_group_info_t proto_reg_group_dplay(void)
-{
-    dissector_group_info_t group_info = { PROTOCOL_GROUP_GAMES, "dplay" };
-
-    return group_info;
 }
 
 void proto_reg_handoff_dplay(void)

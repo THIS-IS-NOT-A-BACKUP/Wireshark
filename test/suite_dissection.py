@@ -1489,6 +1489,24 @@ class TestDissectHttp3:
         assert grep_output(stdout, 'Mozilla/5.0')
         assert grep_output(stdout, '21') # Total number of QPACK insertions
 
+    def test_http3_qpack_capacity_from_settings(self, cmd_tshark, features, capture_file, test_env):
+        '''http3-qpack-capacity-4096.pcapng (synthetic, the TLS secrets are in
+        the capture): the server advertises SETTINGS_QPACK_MAX_TABLE_CAPACITY
+        4096, so MaxEntries is 128 and the client sends every Required Insert
+        Count modulo 256 (RFC 9204, Section 4.5.1.1). After 300 inserts it
+        sends four requests whose field sections reference the dynamic table.
+        All four decode only when the decoder uses the advertised capacity.'''
+        if not features.have_nghttp3:
+            pytest.skip('Requires nghttp3.')
+        for passes in ((), ('-2',)):
+            stdout = subprocess.check_output((cmd_tshark, *passes,
+                    '-r', capture_file('http3-qpack-capacity-4096.pcapng'),
+                    '-Y', 'http3.frame_type == "HEADERS" && http3.headers.method',
+                    '-Tfields', '-ehttp3.headers.authority', '-ehttp3.headers.path',
+                ), encoding='utf-8', env=test_env, timeout=120)
+            lines = sorted(stdout.splitlines())
+            assert lines == [f'synthetic.example\t/{p}' for p in ('alpha', 'beta', 'delta', 'gamma')]
+
     def test_http3_headers_one_packet_two_streams(self, cmd_tshark, features, capture_file, test_env):
         '''http3_hdr_key_collision.pcapng.gz (aioquic over 127.0.0.1, the
         TLS secrets are in the capture): eight connections whose first
@@ -5898,6 +5916,41 @@ class TestDissectTns:
         assert rows[1][:2] == ['SCOTT', 'True'], rows[1]
         assert rows[1][2] == 'AUTH_SESSKEY,AUTH_PASSWORD,SESSION_CLIENT_DRIVER_NAME', rows[1]
 
+    def test_tns_oci_auth(self, cmd_tshark, capture_file, test_env):
+        '''An OCI client's authentication calls are in the native form: the
+        thin client's fields at fixed widths, with 8-byte pointers and a
+        ub8 number of pairs, and to 11.1 with 1-byte pointers and a ub4
+        number. The lengths can be three times the text's.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_oci_auth.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'tns.data_auth.mode',
+            '-T', 'fields',
+            '-e', 'frame.number',
+            '-e', 'tns.data_auth.user',
+            '-e', 'tns.data_auth.mode',
+            '-e', 'tns.data_opi.num_of_params',
+            '-e', 'tns.data_opi.param_name',
+            '-e', 'tns.data_opi.param_value',
+            '-e', 'data.len',
+            '-e', '_ws.expert',
+        ), encoding='utf-8', env=test_env)
+        rows = [r.split('\t') for r in stdout.rstrip('\n').splitlines()]
+        identity = 'AUTH_TERMINAL,AUTH_PROGRAM_NM,AUTH_MACHINE,AUTH_PID,AUTH_SID'
+        sesskey = ['SCOTT', '0x00000001', '5', identity, 'client@db-client (TNS V1-V3),db-client,4242,osuser', '', '']
+        change = ['SCOTT', '0x00000102', '9',
+            'AUTH_SESSKEY,AUTH_PASSWORD,AUTH_NEWPASSWORD,' + identity + ',AUTH_ALTER_SESSION',
+            ','.join(['0123456789ABCDEF' * 4, 'FEDCBA9876543210' * 4,
+                "client@db-client (TNS V1-V3),db-client,4242,osuser,ALTER SESSION SET TIME_ZONE='+01:00'"]),
+            '', '']
+        assert rows == [
+            ['4'] + change,
+            ['8'] + sesskey,
+            ['9'] + change,
+            ['13'] + sesskey,
+            ['14'] + change,
+        ], rows
+
     def test_tns_server_release(self, cmd_tshark, capture_file, test_env):
         '''The authentication reply's AUTH_VERSION_NO is the server's
         release packed into one number, read in the layout before 18c or
@@ -7822,6 +7875,37 @@ class TestDissectPcapngProcessInformation:
             (4, 'frame.process.name == "new"'),
             (5, 'frame.process.pid == 700 && !frame.process.name'),
         ])
+
+    def test_frame_process_direction(self, assert_frames_match):
+        '''The direction recorded with the process information is shown.'''
+        assert_frames_match('process_info_stats.pcapng', [
+            (1, 'frame.p2p_dir == 0'),
+            (2, 'frame.p2p_dir == 1'),
+            (6, '!frame.p2p_dir'),
+        ])
+
+    def test_process_endpoints(self, cmd_tshark, capture_file, test_env):
+        '''The process endpoint table: one row per process name, with what
+        it sent and received, each side of a loopback packet counted for
+        its own process.'''
+        stdout = subprocess.check_output((cmd_tshark, '-n', '-r', capture_file('process_info_stats.pcapng'),
+            '-o', 'conv.machine_readable:TRUE', '-q', '-z', 'endpoints,process_info'), encoding='utf-8', env=test_env)
+        rows = {}
+        for line in stdout.splitlines():
+            fields = line.split()
+            # process, then packets and bytes in total, sent and received
+            if len(fields) == 7 and fields[1].isdigit():
+                rows[fields[0]] = tuple(int(x) for x in fields[1:7])
+        sizes = dict(l.split('\t') for l in subprocess.check_output((cmd_tshark,
+            '-r', capture_file('process_info_stats.pcapng'), '-T', 'fields', '-e', 'frame.number', '-e', 'frame.len'),
+            encoding='utf-8', env=test_env).splitlines())
+        size = lambda *frames: sum(int(sizes[str(f)]) for f in frames)
+        # packets, bytes, tx packets, tx bytes, rx packets, rx bytes
+        assert rows == {
+            'curl': (7, size(1, 2, 3, 7, 8, 9, 10), 5, size(1, 3, 7, 8, 10), 2, size(2, 9)),
+            'sshd': (2, size(4, 5), 1, size(5), 1, size(4)),
+            'nginx': (2, size(8, 9), 1, size(9), 1, size(8)),
+        }
 
     def test_frame_process_info_file_order(self, assert_frames_match):
         '''Only the blocks that precede a packet in the file are considered,

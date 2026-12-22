@@ -23,9 +23,7 @@
 
 #include <epan/packet.h>   /* Should be first Wireshark include (other than config.h) */
 #include <epan/expert.h>   /* Include only as needed */
-
-#include <wsutil/array.h>
-#include "dissectors.h"
+#include <epan/prefs.h>    /* Include only as needed */
 
 /* Prototypes */
 /* (Required to prevent [-Wmissing-prototypes] warnings */
@@ -1630,13 +1628,6 @@ proto_register_steam_ihs_discovery(void)
 
     /* Register a preferences module - handled by Decode As. */
     /* steam_ihs_discovery_module = prefs_register_protocol(proto_steam_ihs_discovery, NULL); */
-}
-
-dissector_group_info_t proto_reg_group_steam_ihs_discovery(void)
-{
-    dissector_group_info_t group_info = { PROTOCOL_GROUP_GAMES, "steam_ihs_discovery" };
-
-    return group_info;
 }
 
 void

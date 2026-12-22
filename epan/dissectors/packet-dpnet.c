@@ -11,21 +11,11 @@
  *
  */
 
-/* AI Generated
- * The DirectPlay 8 protocol is a network communication protocol for multiplayer games that uses the User Datagram Protocol (UDP)
- * to achieve low-latency communication between peers. It is designed to provide reliable and unreliable message transport,
- * using a system of sequence numbers, acknowledgments (ACKs), and a sliding window to manage data flow and error checking.
- * Key features include packet acknowledgments (either bundled with other traffic or sent via a separate command frame)
- *  and the ability to handle host migration if the host disconnects.
- */
-
 #include "config.h"
 
 #include <epan/packet.h>
 #include <epan/expert.h>
 #include <epan/tfs.h>
-#include <wsutil/array.h>
-#include "dissectors.h"
 
 void proto_register_dpnet(void);
 void proto_reg_handoff_dpnet(void);
@@ -876,7 +866,7 @@ proto_register_dpnet(void)
 
     expert_module_t *expert_dpnet;
 
-    proto_dpnet = proto_register_protocol("DirectPlay 8 protocol", "DPNET", "dpnet");
+    proto_dpnet = proto_register_protocol ("DirectPlay 8 protocol", "DPNET", "dpnet");
 
     proto_register_field_array(proto_dpnet, hf, array_length(hf));
     proto_register_subtree_array(ett, array_length(ett));
@@ -884,13 +874,6 @@ proto_register_dpnet(void)
     expert_register_field_array(expert_dpnet, ei, array_length(ei));
 
     dpnet_handle = register_dissector("dpnet", dissect_dpnet, proto_dpnet);
-}
-
-dissector_group_info_t proto_reg_group_dpnet(void)
-{
-    dissector_group_info_t group_info = { PROTOCOL_GROUP_GAMES, "dpnet" };
-
-    return group_info;
 }
 
 void

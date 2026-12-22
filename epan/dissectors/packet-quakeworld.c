@@ -21,9 +21,6 @@
 #include <epan/expert.h>
 
 #include <wsutil/strtoi.h>
-#include <wsutil/array.h>
-
-#include "dissectors.h"
 
 void proto_register_quakeworld(void);
 void proto_reg_handoff_quakeworld(void);
@@ -841,12 +838,6 @@ proto_register_quakeworld(void)
 	expert_register_field_array(expert_quakeworld, ei, array_length(ei));
 }
 
-dissector_group_info_t proto_reg_group_quakeworld(void)
-{
-	dissector_group_info_t group_info = { PROTOCOL_GROUP_GAMES, "quakeworld" };
-
-	return group_info;
-}
 
 void
 proto_reg_handoff_quakeworld(void)

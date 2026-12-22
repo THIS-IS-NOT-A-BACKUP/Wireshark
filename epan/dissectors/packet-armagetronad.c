@@ -9,18 +9,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-/* AI Generated:
- * The Armagetron Advanced protocol is a network protocol based on UDP for online multiplayer games,
- * typically using port 4534 by default. Players connect to a server, and the game uses a client-server model
- * with server-side logic to handle game state, movement, and other rules.
- * Authentication, if enabled, can use an MD5-based hashing protocol to verify player identity.
- */
 #include "config.h"
 
 #include <epan/packet.h>
-#include <wsutil/array.h>
-#include "dissectors.h"
-
 void proto_register_armagetronad(void);
 void proto_reg_handoff_armagetronad(void);
 
@@ -307,13 +298,6 @@ void proto_register_armagetronad(void)
 	proto_register_field_array(proto_armagetronad, hf, array_length(hf));
 	proto_register_subtree_array(ett, array_length(ett));
 	armagetronad_handle = register_dissector("armagetronad", dissect_armagetronad, proto_armagetronad);
-}
-
-dissector_group_info_t proto_reg_group_armagetronad(void)
-{
-	dissector_group_info_t group_info = { PROTOCOL_GROUP_GAMES, "armagetronad" };
-
-	return group_info;
 }
 
 void proto_reg_handoff_armagetronad(void)
