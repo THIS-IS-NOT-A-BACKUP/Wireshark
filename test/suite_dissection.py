@@ -5951,6 +5951,29 @@ class TestDissectTns:
             ['14'] + change,
         ], rows
 
+    def test_tns_oci_close(self, cmd_tshark, capture_file, test_env):
+        '''An OCI client's close-cursors piggyback is in the native form:
+        an 8-byte pointer, a ub8 count and little-endian cursor ids, and
+        to 11.1 a 1-byte pointer and a ub4 count. The ping it rides in
+        front of follows it.'''
+        stdout = subprocess.check_output((cmd_tshark,
+            '-r', capture_file('tns_oci_close.pcap'),
+            '-d', 'tcp.port==1521,tns',
+            '-Y', 'tns.data_piggyback.id',
+            '-T', 'fields',
+            '-e', 'frame.number',
+            '-e', 'tns.data.cursor',
+            '-e', 'tns.data_oci.id',
+            '-e', 'data.len',
+            '-e', '_ws.expert',
+        ), encoding='utf-8', env=test_env)
+        rows = [r.split('\t') for r in stdout.rstrip('\n').splitlines()]
+        assert rows == [
+            ['4', '3,1', '0x93', '', ''],
+            ['8', '1', '0x93', '', ''],
+            ['12', '2', '0x93', '', ''],
+        ], rows
+
     def test_tns_server_release(self, cmd_tshark, capture_file, test_env):
         '''The authentication reply's AUTH_VERSION_NO is the server's
         release packed into one number, read in the layout before 18c or
@@ -112399,7 +112422,7 @@ class TestDissectMysql:
         '''caching_sha2_password states and authentication switch requests.'''
         rows = self._rows(cmd_tshark, capture_file, test_env,
                           'frame.number in {135, 136, 189, 193, 199}',
-                          'mysql.hf_mysql_sha2_auth.name')
+                          'mysql.sha2_auth.state')
         assert rows == [['135', 'perform_full_authentication'], ['136', 'request_public_key'],
                         ['189', 'fast_auth_success'], ['193', 'unknown'],
                         ['199', 'fast_auth_success']]
@@ -173527,6 +173550,13 @@ class TestDissectUetCoverage:
                            ['uet.pds.ack.cc_state.credit'],
                            '-Y', 'uet.pds.ack.cc_state.credit')
         assert len(rows) == 1
+        # NSCC state 12 34 56 78 9a bc: rc and rcv_cwnd_pend are byte 2.
+        rows = self.fields(cmd_tshark, capture_file, test_env,
+                           ['uet.pds.ack.cc_state.rc',
+                            'uet.pds.ack.cc_state.rcv_cwnd_pend',
+                            'uet.pds.ack.cc_state.rcvd_bytes'],
+                           '-Y', 'uet.pds.ack.cc_state.service_time == 0x1234')
+        assert rows == [['False', '86', '7903932']]
         rows = self.fields(cmd_tshark, capture_file, test_env,
                            ['uet.pds.nack.code'], '-Y', 'uet.pds.nack.code')
         assert sorted({int(r[0]) for r in rows}) == [
