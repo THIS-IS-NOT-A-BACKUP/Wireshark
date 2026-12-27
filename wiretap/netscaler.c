@@ -602,7 +602,6 @@ typedef struct {
     uint64_t nspm_curtimemsec;     /* current time in milliseconds */
     uint64_t nspm_curtimelastmsec; /* nspm_curtime last update time in milliseconds */
     uint64_t nsg_creltime;
-    uint64_t file_size;
 } nstrace_t;
 
 /*
@@ -653,13 +652,6 @@ static int nstrace_3_0_file_type_subtype = -1;
 static int nstrace_3_5_file_type_subtype = -1;
 
 void register_nstrace(void);
-
-/*
- * Minimum of the page size and the amount of data left in the file;
- * the last page of a file can be short.
- */
-#define GET_READ_PAGE_SIZE(remaining_file_size) ((int32_t)((remaining_file_size>NSPR_PAGESIZE)?NSPR_PAGESIZE:remaining_file_size))
-#define GET_READ_PAGE_SIZEV3(remaining_file_size) ((int32_t)((remaining_file_size>NSPR_PAGESIZE_TRACE)?NSPR_PAGESIZE_TRACE:remaining_file_size))
 
 /*
  * Check whether we have enough room to retrieve the data in the caller.
@@ -828,7 +820,6 @@ wtap_open_return_val nstrace_open(wtap *wth, int *err, char **err_info)
     nstrace->nspm_curtimemsec = 0;
     nstrace->nspm_curtimelastmsec = 0;
     nstrace->nsg_creltime = 0;
-    nstrace->file_size = file_size;
 
     /*
      * Seek back to the beginning of the file and read the first page,
@@ -1043,7 +1034,7 @@ nspm_signature_version(char *nstrace_buf, unsigned len)
         uint32_t nstrace_buf_offset = nstrace->nstrace_buf_offset;\
         uint32_t nstrace_buflen = nstrace->nstrace_buflen;\
         uint32_t record_size;\
-        do\
+        for (;;)\
         {\
             while (nstrace_buf_offset < nstrace_buflen)\
             {\
@@ -1074,8 +1065,12 @@ nspm_signature_version(char *nstrace_buf, unsigned len)
             }\
             nstrace_buf_offset = 0;\
             nstrace->current_page_file_offset += nstrace_buflen;\
-            nstrace_buflen = GET_READ_PAGE_SIZE((nstrace->file_size - nstrace->current_page_file_offset));\
-        }while((nstrace_buflen > 0) && (nstrace_read_page(wth, err, err_info)));\
+            /* Read the next page, with the page size of this file version, */\
+            /* and use the length actually read (the last page can be short). */\
+            if (!nstrace_read_page(wth, err, err_info))\
+                break;\
+            nstrace_buflen = nstrace->nstrace_buflen;\
+        }\
         return false;\
     }
 
@@ -1094,12 +1089,14 @@ nstrace_set_start_time_ver(20)
 static bool nstrace_set_start_time(wtap *wth, int file_version, int *err,
                                        char **err_info)
 {
-    if (file_version == NSPM_SIGNATURE_1_0)
+    switch (file_version) {
+    case NSPM_SIGNATURE_1_0:
         return nstrace_set_start_time_v10(wth, err, err_info);
-    else if (file_version == NSPM_SIGNATURE_2_0)
+    case NSPM_SIGNATURE_2_0:
+    case NSPM_SIGNATURE_3_0:
+    case NSPM_SIGNATURE_3_5:
         return nstrace_set_start_time_v20(wth, err, err_info);
-    else if (file_version == NSPM_SIGNATURE_3_0)
-        return nstrace_set_start_time_v20(wth, err, err_info);
+    }
     return false;
 }
 
@@ -1193,7 +1190,7 @@ static bool nstrace_read_v10(wtap *wth, wtap_rec *rec,
 
     *err = 0;
     *err_info = NULL;
-    do
+    for (;;)
     {
         while ((nstrace_buf_offset < nstrace_buflen) &&
             ((nstrace_buflen - nstrace_buf_offset) >= ((int32_t)sizeof((( nspr_header_v10_t*)&nstrace_buf[nstrace_buf_offset])->ph_RecordType))))
@@ -1271,8 +1268,10 @@ static bool nstrace_read_v10(wtap *wth, wtap_rec *rec,
 
         nstrace_buf_offset = 0;
         nstrace->current_page_file_offset += nstrace_buflen;
-        nstrace_buflen = GET_READ_PAGE_SIZE((nstrace->file_size - nstrace->current_page_file_offset));
-    }while((nstrace_buflen > 0) && (nstrace_read_page(wth, err, err_info)));
+        if (!nstrace_read_page(wth, err, err_info))
+            break;
+        nstrace_buflen = nstrace->nstrace_buflen;
+    }
 
     return false;
 }
@@ -1379,7 +1378,7 @@ static bool nstrace_read_v20(wtap *wth, wtap_rec *rec,
 
     *err = 0;
     *err_info = NULL;
-    do
+    for (;;)
     {
         while ((nstrace_buf_offset < nstrace_buflen) &&
             ((nstrace_buflen - nstrace_buf_offset) >= ((int32_t)sizeof((( nspr_hd_v20_t*)&nstrace_buf[nstrace_buf_offset])->phd_RecordType))))
@@ -1496,8 +1495,10 @@ static bool nstrace_read_v20(wtap *wth, wtap_rec *rec,
 
         nstrace_buf_offset = 0;
         nstrace->current_page_file_offset += nstrace_buflen;
-        nstrace_buflen = GET_READ_PAGE_SIZE((nstrace->file_size - nstrace->current_page_file_offset));
-    }while((nstrace_buflen > 0) && (nstrace_read_page(wth, err, err_info)));
+        if (!nstrace_read_page(wth, err, err_info))
+            break;
+        nstrace_buflen = nstrace->nstrace_buflen;
+    }
 
     return false;
 }
@@ -1855,6 +1856,12 @@ static bool nstrace_seek_read_v10(wtap *wth, int64_t seek_off,
     {
         GENERATE_CASE_FULL(rec,10,100)
         GENERATE_CASE_PART(rec,10,100)
+        default:
+            /* This should not happen, because we should only be called with
+             * the offset of a known record found in the sequential read. */
+            *err = WTAP_ERR_INTERNAL;
+            *err_info = g_strdup("nstrace: unknown record type");
+            return false;
     }
 
 #undef GENERATE_CASE_FULL
@@ -1983,6 +1990,12 @@ static bool nstrace_seek_read_v20(wtap *wth, int64_t seek_off,
         GENERATE_CASE_PART_V25(rec,25,205)
         GENERATE_CASE_FULL_V25(rec,26,206)
         GENERATE_CASE_PART_V25(rec,26,206)
+        default:
+            /* This should not happen, because we should only be called with
+             * the offset of a known record found in the sequential read. */
+            *err = WTAP_ERR_INTERNAL;
+            *err_info = g_strdup("nstrace: unknown record type");
+            return false;
     }
 
 #undef GENERATE_CASE_FULL
@@ -2101,6 +2114,12 @@ static bool nstrace_seek_read_v30(wtap *wth, int64_t seek_off,
                 rec->ts.nsecs = (uint32_t)(poltrace_time % 1000000000);
                 break;
             }
+            default:
+                /* This should not happen, because we should only be called with
+                 * the offset of a known record found in the sequential read. */
+                *err = WTAP_ERR_INTERNAL;
+                *err_info = g_strdup("nstrace: unknown record type");
+                return false;
         }
 
     return true;
