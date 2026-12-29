@@ -64,9 +64,11 @@ static dissector_handle_t rail_handle;
 static dissector_handle_t cliprdr_handle;
 static dissector_handle_t rdpdr_handle;
 static dissector_handle_t snd_handle;
+static dissector_handle_t audin_handle;
 static dissector_handle_t ear_handle;
 static dissector_handle_t ecam_handle;
 static dissector_handle_t edisp_handle;
+static dissector_handle_t telemetry_handle;
 
 enum {
 	DRDYNVC_CREATE_REQUEST_PDU = 0x01,
@@ -588,6 +590,9 @@ dissect_rdp_drdynvc(tvbuff_t *tvb, packet_info *pinfo, proto_tree *parent_tree, 
 					case DRDYNVC_CHANNEL_AUDIOUT:
 						call_dissector(snd_handle, tvb_new_subset_remaining(tvb, offset), pinfo, tree);
 						break;
+					case DRDYNVC_CHANNEL_AUDIN:
+						call_dissector(audin_handle, tvb_new_subset_remaining(tvb, offset), pinfo, tree);
+						break;
 					case DRDYNVC_CHANNEL_AUTH_REDIR:
 						call_dissector(ear_handle, tvb_new_subset_remaining(tvb, offset), pinfo, tree);
 						break;
@@ -600,6 +605,12 @@ dissect_rdp_drdynvc(tvbuff_t *tvb, packet_info *pinfo, proto_tree *parent_tree, 
 					case DRDYNVC_CHANNEL_DR:
 						call_dissector(rdpdr_handle, tvb_new_subset_remaining(tvb, offset), pinfo, tree);
 						break;
+					case DRDYNVC_CHANNEL_TELEMETRY:
+						if (isServerTarget) {
+							call_dissector(telemetry_handle, tvb_new_subset_remaining(tvb, offset), pinfo, tree);
+							break;
+						}
+						/* fall through */
 					default:
 						proto_tree_add_item(tree, hf_rdp_drdynvc_data, tvb, offset, -1, ENC_NA);
 						break;
@@ -741,6 +752,9 @@ dissect_rdp_drdynvc(tvbuff_t *tvb, packet_info *pinfo, proto_tree *parent_tree, 
 					case DRDYNVC_CHANNEL_AUDIOUT:
 						call_dissector(snd_handle, targetTvb, pinfo, tree);
 						break;
+					case DRDYNVC_CHANNEL_AUDIN:
+						call_dissector(audin_handle, targetTvb, pinfo, tree);
+						break;
 					case DRDYNVC_CHANNEL_AUTH_REDIR:
 						call_dissector(ear_handle, targetTvb, pinfo, tree);
 						break;
@@ -753,6 +767,12 @@ dissect_rdp_drdynvc(tvbuff_t *tvb, packet_info *pinfo, proto_tree *parent_tree, 
 					case DRDYNVC_CHANNEL_DR:
 						call_dissector(rdpdr_handle, targetTvb, pinfo, tree);
 						break;
+					case DRDYNVC_CHANNEL_TELEMETRY:
+						if (isServerTarget) {
+							call_dissector(telemetry_handle, targetTvb, pinfo, tree);
+							break;
+						}
+						/* fall through */
 					default:
 						proto_tree_add_item(tree, hf_rdp_drdynvc_data, targetTvb, 0, -1, ENC_NA);
 						break;
@@ -997,9 +1017,11 @@ void proto_reg_handoff_drdynvc(void) {
 	rdpdr_handle = find_dissector("rdpdr");
 	cliprdr_handle = find_dissector("rdp_cliprdr");
 	snd_handle = find_dissector("rdp_snd");
+	audin_handle = find_dissector("rdp_audin");
 	ear_handle = find_dissector("rdp_ear");
 	ecam_handle = find_dissector("rdp_ecam");
 	edisp_handle = find_dissector("rdp_edisp");
+	telemetry_handle = find_dissector("rdp_telemetry");
 }
 
 /*
