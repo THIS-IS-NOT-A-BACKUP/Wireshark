@@ -465,6 +465,38 @@ class TestDissectHttpContentLength:
         assert fields[2] == '1'
 
 
+class TestDissectHttpNoContentResponse:
+    '''RFC 9112 Section 6.3, rule 1: any 1xx, 204 or 304 response ends at
+    the empty line after its header section, even when it carries
+    Content-Length (RFC 9110 Section 8.6 allows that in a 304). The bytes
+    after it are the next response (here, a pipelined one in the same
+    segment).'''
+
+    @pytest.mark.parametrize('status', ('304 Not Modified', '204 No Content', '103 Early Hints'))
+    def test_http_no_content_response_with_content_length(self, cmd_text2pcap, cmd_tshark, result_file,
+                                                          base_env, test_env, status):
+        testin_file = result_file('http-no-content-response.txt')
+        testout_file = result_file('http-no-content-response.pcap')
+        response = (b'HTTP/1.1 ' + status.encode() + b'\r\nContent-Length: 40\r\n\r\n'
+                    b'HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello')
+        with open(testin_file, 'w') as f:
+            for offset in range(0, len(response), 16):
+                chunk = response[offset:offset + 16]
+                f.write(f'{offset:08x}  {" ".join(f"{byte:02x}" for byte in chunk)}\n')
+        subprocess.check_call((cmd_text2pcap, '-T', '80,12345', testin_file, testout_file), env=base_env)
+
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', testout_file,
+                '-Tfields',
+                '-Eoccurrence=a',
+                '-ehttp.response.code',
+                '-ehttp.file_data',
+            ), encoding='utf-8', env=test_env)
+        fields = stdout.rstrip('\n').split('\t')
+        assert fields[0] == status[:3] + ',200'
+        assert fields[1] == '68656c6c6f'
+
+
 class TestDissectIcmpv6NeighborDiscovery:
     def test_nd_hop_limit_validation(self, cmd_text2pcap, cmd_tshark, result_file, base_env, test_env):
         valid_in = result_file('icmpv6-nd-hlim-valid.txt')
@@ -67717,6 +67749,13 @@ class TestDissectFtp:
                         'frame.number', passes=('-2',))
         assert len(bad) == 17
 
+    def test_ftp_command_without_argument(self, cmd_tshark, capture_file, test_env):
+        '''A command with no argument, such as SYST, FEAT or PWD, has a
+        request command field (issue #21909).'''
+        rows = self.rows(cmd_tshark, capture_file, test_env, 'frame.number in {13, 15, 17}',
+                         'frame.number', 'ftp.request.command')
+        assert rows == [['13', 'SYST'], ['15', 'FEAT'], ['17', 'PWD']]
+
     def test_ftp_working_directory(self, cmd_tshark, capture_file, test_env):
         '''The working directory follows CWD, CDUP and PWD; ".", ".." and
         repeated slashes are normalised and a failed CWD changes nothing.'''
@@ -84043,6 +84082,28 @@ class TestDissectIec104:
             '26\t3\t1000,1001,1002\t4',
         ]
 
+    def test_iec104_time_zones(self, cmd_tshark, capture_file, test_env):
+        '''CP56Time2a and the error time stamp (ETM) are shown as local time.
+        The date and time are the ones in the packet in every time zone, also
+        when the summer time bit (SU) is set and the time zone has no summer
+        time (fixed: they were an hour off or in 1969, depending on the C
+        library).'''
+        # Windows has no IANA names in TZ
+        zones = ['UTC'] if sys.platform == 'win32' else ['UTC', 'Asia/Ho_Chi_Minh', 'Asia/Kolkata', 'Europe/Berlin']
+        for field, count, summer in (('cp56time', 67, 33), ('etm', 2, 1)):
+            parts = [f'{field}.{part}' for part in ('year', 'month', 'day', 'hour', 'min', 'su')]
+            for zone in zones:
+                stdout = subprocess.check_output((cmd_tshark,
+                        '-r', capture_file('iec104_coverage.pcap.gz'), '-Y', 'iec60870_asdu.' + field,
+                        '-Tfields', '-Eoccurrence=f', *['-eiec60870_asdu.' + name for name in [field] + parts],
+                    ), encoding='utf-8', env=dict(test_env, TZ=zone))
+                lines = [line.split('\t') for line in stdout.splitlines()]
+                assert len(lines) == count
+                assert [su for *_, su in lines].count('True') == summer
+                for time, *values, _ in lines:
+                    year, month, day, hour, minute = (int(value) for value in values)
+                    assert time.startswith(f'20{year:02}-{month:02}-{day:02}T{hour:02}:{minute:02}:'), zone
+
     def test_iec101_iec103(self, cmd_tshark, capture_file, test_env):
         '''IEC 101 and 103 frames (single character, fixed and variable
         length) need Decode As for TCP 2405 and 2406; without it they are
@@ -86958,6 +87019,16 @@ class TestDissectImap:
                     '-Tfields', '-eframe.number',
                 ), encoding='utf-8', env=test_env)
             assert count_output(stdout) == 0
+
+    def test_imap_command_without_argument(self, cmd_tshark, capture_file, test_env):
+        '''A command with no argument, such as CAPABILITY or NOOP, has a
+        request command field (issue #21909).'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('imap_coverage.pcap.gz'),
+                '-Y', 'frame.number in {5, 37}',
+                '-Tfields', '-eframe.number', '-eimap.request.command', '-eimap.command',
+            ), encoding='utf-8', env=test_env)
+        assert stdout.split() == ['5', 'CAPABILITY', 'CAPABILITY', '37', 'NOOP', 'NOOP']
 
     def test_imap_login(self, cmd_tshark, capture_file, test_env):
         '''LOGIN shows the user name and password and feeds the
@@ -107794,7 +107865,7 @@ class TestDissectMmse:
 
 class TestDissectMndp:
     def test_mndp_protocols(self, cmd_tshark, capture_file, test_env):
-        '''Frames 1-7 (UDP 5678) are MNDP, the frames the static dissector
+        '''Frames 1-13 (UDP 5678) are MNDP, the frames the static dissector
         rejects stay UDP; no malformed packets or expert infos, in one and
         two passes.'''
         stdout = subprocess.check_output((cmd_tshark,
@@ -107802,8 +107873,8 @@ class TestDissectMndp:
                 '-Tfields', '-e_ws.col.protocol',
             ), encoding='utf-8', env=test_env)
         protocols = stdout.split()
-        assert len(protocols) == 14
-        assert protocols == ['MNDP'] * 7 + ['UDP'] * 7
+        assert len(protocols) == 21
+        assert protocols == ['MNDP'] * 13 + ['UDP'] * 8
         for passes in ((), ('-2',)):
             stdout = subprocess.check_output((cmd_tshark, *passes,
                     '-r', capture_file('mndp_coverage.pcap.gz'),
@@ -107814,46 +107885,91 @@ class TestDissectMndp:
 
     def test_mndp_heuristic(self, cmd_tshark, capture_file, test_env):
         '''The UDP heuristic is disabled by default; enabled, it decodes
-        frames 8 and 9 on other ports and still rejects frames 10-14.'''
+        frames 14 and 15 on other ports and still rejects frames 16-21.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('mndp_coverage.pcap.gz'),
                 '--enable-heuristic', 'mndp_udp',
                 '-Tfields', '-e_ws.col.protocol',
             ), encoding='utf-8', env=test_env)
-        assert stdout.split() == ['MNDP'] * 9 + ['UDP'] * 5
+        assert stdout.split() == ['MNDP'] * 15 + ['UDP'] * 6
 
     def test_mndp_fields(self, cmd_tshark, capture_file, test_env):
         '''Every TLV of the first frame, the TLV types of the others.'''
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('mndp_coverage.pcap.gz'),
                 '-Y', 'frame.number == 1',
-                '-Tfields', '-emndp.header.seqno', '-emndp.mac',
+                '-Tfields', '-emndp.counter', '-emndp.mac',
                 '-emndp.identity', '-emndp.version', '-emndp.platform',
                 '-emndp.uptime', '-emndp.softwareid', '-emndp.board',
-                '-emndp.unpack', '-emndp.ipv6address',
+                '-emndp.ipv6', '-emndp.ipv6address',
                 '-emndp.interfacename', '-emndp.ipv4address',
             ), encoding='utf-8', env=test_env)
-        assert stdout.strip('\n').split('\t')[:1] == ['1']
+        assert stdout.strip('\n').split('\t')[:1] == ['00000001']
         fields = stdout.strip('\n').split('\t')
         assert fields[1:6] == ['02:00:00:aa:bb:cc', 'MikroTik',
                                '6.48.6 (long-term)', 'MikroTik', fields[5]]
         assert fields[5].startswith('262861')
-        assert fields[6:] == ['ABCD-1234', 'RB750Gr3', '1',
+        assert fields[6:] == ['ABCD-1234', 'RB750Gr3', 'True',
                               'fe80::200:ff:feaa:bbcc', 'ether1', '192.0.2.1']
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('mndp_coverage.pcap.gz'),
                 '-Y', 'mndp', '-Tfields', '-eframe.number',
-                '-emndp.tlv.type', '-emndp.unpack',
+                '-emndp.tlv.type', '-emndp.ipv6',
             ), encoding='utf-8', env=test_env)
-        assert stdout.splitlines() == [
-            '1\t1,5,7,8,10,11,12,14,15,16,17\t1',
+        assert stdout.splitlines()[:7] == [
+            '1\t1,5,7,8,10,11,12,14,15,16,17\tTrue',
             '2\t1\t',
             '3\t1,5,16,17\t',
             '4\t1,5,7\t',
             '5\t1,99,100\t',
             '6\t1,10\t',
-            '7\t1,14,14\t2,1',
+            '7\t1,14,14\tTrue,True',
         ]
+
+    def test_mndp_routeros7(self, cmd_tshark, capture_file, test_env):
+        '''Counter, unpack flags, aggregated size, requests, running and TTL
+        (frames 8-13).'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('mndp_coverage.pcap.gz'),
+                '-Y', 'frame.number >= 8 && mndp',
+                '-Tfields', '-eframe.number', '-e_ws.col.info',
+                '-emndp.counter', '-emndp.tlv.type', '-emndp.ipv6',
+                '-emndp.running', '-emndp.running.capsman',
+                '-emndp.running.cmr', '-emndp.running.legacy_capsman',
+                '-emndp.ttl', '-emndp.unpack.simple',
+                '-emndp.unpack.uncompress_headers',
+                '-emndp.unpack.uncompress_all', '-emndp.request',
+                '-emndp.aggregated_size',
+            ), encoding='utf-8', env=test_env)
+        lines = [line.split('\t') for line in stdout.splitlines()]
+        assert [line[0] for line in lines] == ['8', '9', '10', '11', '12', '13']
+        assert lines[0][2:10] == ['0e000000',
+                                  '1,5,7,8,10,11,12,14,16,18,19,15,17', 'True',
+                                  '0x05', 'True', 'False', 'True', '121']
+        assert lines[1][3] == '1,2,3,4,9'
+        assert lines[1][10:13] == ['1', '1', '1']
+        assert lines[1][14] == '1400'
+        assert lines[2][3] == '1,19,17,15'
+        assert lines[2][9] == '0'
+        assert lines[3][1:4] == ['Request', '00000000', '6']
+        assert lines[3][13] == '1'
+        assert lines[4][1:4] == ['Request', '00000000', '']
+        assert lines[5][3:6] == ['1,13,18', '', '0xff']
+
+    def test_mndp_malformed(self, cmd_tshark, capture_file, test_env):
+        '''A TLV with a wrong fixed length gets an expert info (frames 1-10),
+        a TLV beyond the end of the frame is malformed (frames 11 and 12).'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('mndp_coverage_malformed.pcap.gz'),
+                '-Tfields', '-eframe.number', '-emndp.tlv.length.invalid',
+                '-e_ws.malformed',
+            ), encoding='utf-8', env=test_env)
+        lines = [line.split('\t') for line in stdout.splitlines()]
+        assert [line[0] for line in lines] == [str(n) for n in range(1, 13)]
+        assert [line[1] for line in lines[:10]] == ['1'] * 8 + ['1,1', '1']
+        assert [line[1] for line in lines[10:]] == ['', '']
+        assert ['Malformed Packet' in line[2] for line in lines] == \
+            [False] * 10 + [True] * 2
 
 
 class TestDissectMojito:
@@ -115794,6 +115910,271 @@ class TestDissectNetflow:
                 assert rows[f][1:5] == ['', '1', '', ''] and rows[f][5] != ''
             assert rows['13'][1:5] == ['262,260', '1', '10.0.0.7,10.0.0.8', '9,10']
         assert outputs[0] == outputs[1]
+
+    # The ipfix_enterprise_fields table for netflow_ipfix_pen.pcap.gz: the
+    # elements of PEN 32473 (RFC 5612) it describes. It leaves out 98 and 99.
+    IPFIX_PEN_TABLE = (
+        '"32473","1","callsign","string","","","A string"',
+        '"32473","2","frequency","unsignedInteger","","Hz",""',
+        '"32473","3","snr","integer","","dB",""',
+        '"32473","4","level","float64","","",""',
+        '"32473","5","station","macAddress","","",""',
+        '"32473","6","valid","boolean","","",""',
+        '"32473","7","address","ipv4Address","","",""',
+        '"32473","8","time","dateTimeMilliseconds","","",""',
+        '"32473","9","shortAddress","ipv4Address","","",""',
+        '"32473","10","antenna","string","","",""',
+        '"32473","11","mode","string","","",""',
+        '"32473","12","data","octetArray","","",""',
+        '"32473","20","delay","unsigned32","0.0001","secs",""',
+        '"32473","21","gain","signed16","0.5","dB",""',
+        '"32473","22","tone","unsigned16","","Hz",""',
+        '"32473","23","volts","fixedPoint","16","V",""',
+        '"32473","24","tooManyBits","fixedPoint","24","",""',
+        '"32473","25","dial","unsignedInteger","0.000001","MHz",""',
+        '"32473","30","automatic","bit","7","",""',
+        '"32473","30","source","unsigned8","","","Flags"',
+        '"32473","30","qso","bit","6","",""',
+        '"32473","31","flags16","unsigned16","","",""',
+        '"32473","31","top","bit","0","",""',
+        '"32473","31","b8","bit","8","",""',
+        '"32473","31","low","bit","15","",""',
+        '"32473","32","big","unsignedInteger","","",""',
+        '"32473","32","msb","bit","0","",""',
+        '"32473","32","lsb","bit","63","",""',
+        '"32473","32","b48","bit","48","",""',
+    )
+
+    @staticmethod
+    def ipfix_pen(cmd_tshark, capture_file, test_env, *args, table=IPFIX_PEN_TABLE, data_dir=None, check=True):
+        '''Run tshark on netflow_ipfix_pen.pcap.gz with the given records
+        of the ipfix_enterprise_fields table, and the given data
+        directory.'''
+        uat = [a for record in table for a in ('-o', 'uat:ipfix_enterprise_fields:' + record)]
+        env = test_env
+        if data_dir is not None:
+            env = dict(test_env, WIRESHARK_DATA_DIR=str(data_dir))
+        return subprocess.run((cmd_tshark, *uat, '-r', capture_file('netflow_ipfix_pen.pcap.gz'), *args),
+                              capture_output=True, encoding='utf-8', env=env, timeout=120, check=check)
+
+    def ipfix_pen_fields(self, cmd_tshark, capture_file, test_env, display_filter, *names, table=IPFIX_PEN_TABLE,
+                         data_dir=None):
+        '''The fields of the matching frames, in one pass and in two, which
+        must give the same result.'''
+        outputs = [self.ipfix_pen(cmd_tshark, capture_file, test_env, *passes, '-Y', display_filter,
+                                  '-Tfields', '-eframe.number', *('-e' + n for n in names),
+                                  table=table, data_dir=data_dir).stdout
+                   for passes in ((), ('-2',))]
+        assert outputs[0] == outputs[1]
+        return [line.split('\t') for line in outputs[0].splitlines()]
+
+    def test_ipfix_enterprise_fields_types(self, cmd_tshark, capture_file, test_env):
+        '''Frame 1 of netflow_ipfix_pen.pcap.gz has an element of each kind
+        of type. Each decodes as its type in the table, including an
+        unsignedInteger and an integer of reduced size and a float64 sent
+        in 4 octets. A value of a length its type can't have (ipv4Address
+        9 of 3 octets) and an element the table leaves out (99) are shown
+        as bytes, the first with a warning.'''
+        prefix = 'cflow.pie.32473.'
+        names = ('callsign', 'frequency', 'snr', 'level', 'station', 'valid', 'address', 'time')
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env, 'frame.number == 1',
+                                     *(prefix + n for n in names), 'cflow.enterprise_private_entry')
+        assert rows == [['1', 'AB1CD', '4309041296', '-12', '3.5', '00:00:5e:00:53:af', '2',
+                         '192.0.2.1', '2025-12-06T05:46:40.123000000Z', '010203,beef']]
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env, 'cflow.user_field_bad_length',
+                                     '_ws.expert.message')
+        assert rows == [
+            ['1', 'shortAddress is of type ipv4Address and can\'t be 3 octets long'],
+            ['2', 'address is of type ipv4Address and can\'t be 0 octets long'],
+            ['3', 'tooManyBits has 24 bits before the binary point and can\'t be 2 octets long'],
+        ]
+        # The template names the elements
+        stdout = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', 'frame.number == 1', '-V').stdout
+        assert 'Field (1/10): callsign [pen: ' in stdout
+        assert 'Field (10/10):  99 [pen: ' in stdout
+
+    def test_ipfix_enterprise_fields_empty(self, cmd_tshark, capture_file, test_env):
+        '''Frame 2 has empty variable-length values. Those of elements in
+        the table are shown, with 1- and 3-octet lengths; that of an
+        element the table leaves out (98) is not.'''
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env,
+                                     'cflow.pie.32473.antenna == "" && cflow.pie.32473.mode == ""',
+                                     'cflow.pie.32473.data', 'cflow.pie.32473.callsign',
+                                     'cflow.string_len_short', 'cflow.string_len_long',
+                                     'cflow.enterprise_private_entry')
+        # tshark -T fields shows an empty octetArray, and the empty
+        # ipv4Address shown as bytes, as <MISSING>
+        assert rows == [['2', '<MISSING>', 'AB1CD', '0,255,0,0,5', '0', '<MISSING>']]
+
+    def test_ipfix_enterprise_fields_scaled(self, cmd_tshark, capture_file, test_env):
+        '''Frame 3: values are multiplied by their scale and shown with their
+        units and no more decimal places than the scale has, a fixedPoint
+        value with the bits before the point that its scale gives.
+        Filters compare the scaled value.'''
+        names = ('delay', 'gain', 'tone', 'volts', 'dial')
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env,
+                                     'cflow.pie.32473.dial == 14.075905 && cflow.pie.32473.gain == -3.5',
+                                     *('cflow.pie.32473.' + n for n in names))
+        assert rows == [['3', '1.5', '-3.5', '440', '1.5', '14.075905']]
+        stdout = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', 'frame.number == 3', '-V').stdout
+        for line in ('delay: 1.5 secs', 'gain: -3.5 dB', 'tone: 440 Hz', 'volts: 1.5 V',
+                     'dial: 14.075905 MHz'):
+            assert line in stdout
+
+    def test_ipfix_enterprise_fields_bits(self, cmd_tshark, capture_file, test_env):
+        '''Frame 4: the bits of unsigned elements, numbered from 0 for the
+        most significant bit of the type, whatever the length the value is
+        sent in. A bit record can come before the element's record.'''
+        prefix = 'cflow.pie.32473.'
+        names = ('source', 'source.automatic', 'source.qso', 'flags16', 'flags16.top',
+                 'flags16.b8', 'flags16.low', 'big', 'big.msb', 'big.lsb', 'big.b48')
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env, 'cflow.pie.32473.source.qso',
+                                     *(prefix + n for n in names))
+        assert rows == [['4', '0x03', 'True', 'True', '0x0081', 'False', 'True', 'True',
+                         '0x0000000000008001', 'False', 'True', 'True']]
+
+    def test_ipfix_enterprise_fields_enterprise_name(self, cmd_tshark, capture_file, test_env):
+        '''A record without an Element ID names the enterprise: its fields
+        are named with the name instead of the PEN.'''
+        table = self.IPFIX_PEN_TABLE + ('"32473","","example","","","","An enterprise"',)
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env,
+                                     'cflow.pie.example.callsign == "AB1CD" || cflow.pie.example.source.qso',
+                                     'cflow.pie.example.callsign', table=table)
+        assert rows == [['1', 'AB1CD'], ['2', 'AB1CD'], ['4', '']]
+        result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', 'cflow.pie.32473.callsign',
+                                table=table, check=False)
+        assert result.returncode != 0
+
+    def test_ipfix_enterprise_fields_no_table(self, cmd_tshark, capture_file, test_env):
+        '''Without the table, every element of the PEN is shown as bytes,
+        except the empty values of frame 2.'''
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env, 'cflow',
+                                     'cflow.enterprise_private_entry', table=())
+        assert [len(r[1].split(',')) for r in rows] == [10, 1, 6, 3]
+
+    @pytest.mark.parametrize('record,message', (
+        ('"0","1","x","string","","",""', "The Private Enterprise Number can't be 0"),
+        ('"1","32768","x","string","","",""', 'The element ID must be from 0 to 32767'),
+        ('"1","1","a.b","string","","",""', "The name can't contain '.'"),
+        ('"1","1","x","string","2","",""', "A field of type string can't have a scale or units"),
+        ('"1","1","x","unsigned8","ten","",""', 'The scale "ten" isn\'t a number'),
+        ('"1","1","x","unsigned8","0","",""', "The scale can't be 0"),
+        ('"1","1","x","fixedPoint","65","",""', 'For fixedPoint, the scale is the number of bits'),
+        ('"1","1","x","bit","64","",""', 'For bit, the scale is the number of the bit'),
+        ('"1","1","x","bit","3","Hz",""', "A field of type bit can't have units"),
+        ('"1","","x","string","","",""', 'A record with no Element ID names the enterprise'),
+        ('"1","","123","","","",""', "The name of an enterprise can't be a number"),
+        ('"1","1","x","","","",""', 'The type can be empty only in a record with no Element ID'),
+    ))
+    def test_ipfix_enterprise_fields_bad_record(self, cmd_tshark, capture_file, test_env, record, message):
+        '''A record the table can't use is refused, with the reason.'''
+        result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-c1', table=(record,), check=False)
+        assert result.returncode != 0
+        assert message in result.stderr
+
+    def test_ipfix_enterprise_fields_warnings(self, cmd_tshark, capture_file, test_env):
+        '''Bits and names that can't be used are reported, and the rest of
+        the table is used.'''
+        table = (
+            '"1","1","s","string","","",""',
+            '"1","1","sbit","bit","0","",""',
+            '"1","2","u8","unsigned8","","",""',
+            '"1","2","b9","bit","9","",""',
+            '"1","3","orphan","bit","0","",""',
+            '"1","","a","","","",""',
+            '"1","","b","","","",""',
+            '"2","","a","","","",""',
+            '"32473","1","callsign","string","","",""',
+        )
+        result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', 'cflow.pie.32473.callsign',
+                                '-Tfields', '-eframe.number', table=table)
+        assert result.stdout.split() == ['1', '2']
+        for message in ("s can't have bits, as it's of type string",
+                        'u8 is of type unsigned8, which has no bit 9',
+                        'bit orphan belongs to element 3 of PEN 1, which has no record of its own',
+                        'PEN 1 is named both a and b; using a',
+                        'PEN 1 and PEN 2 are both named a'):
+            assert message in result.stderr
+
+    @staticmethod
+    def ipfix_pen_data_dir(tmp_path, files):
+        '''A data directory whose netflow folder has the given files.'''
+        netflow = tmp_path / 'data' / 'netflow'
+        netflow.mkdir(parents=True)
+        for name, lines in files.items():
+            (netflow / name).write_text(''.join(line + '\n' for line in lines), encoding='utf-8')
+        return tmp_path / 'data'
+
+    def test_ipfix_enterprise_fields_data_files(self, cmd_tshark, capture_file, test_env, tmp_path):
+        '''The *.csv files in the netflow folder of the data directory have
+        records of the same format as the table, used without it. Other
+        files there are ignored.'''
+        data_dir = self.ipfix_pen_data_dir(tmp_path, {
+            'example.csv': ('# A comment', '"32473","","example","","","","An enterprise"') + self.IPFIX_PEN_TABLE,
+            'notes.txt': ('Not a record',),
+        })
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env,
+                                     'cflow.pie.example.callsign == "AB1CD" || cflow.pie.example.source.qso',
+                                     'cflow.pie.example.callsign', table=(), data_dir=data_dir)
+        assert rows == [['1', 'AB1CD'], ['2', 'AB1CD'], ['4', '']]
+        result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-c1', table=(), data_dir=data_dir)
+        assert 'IPFIX' not in result.stderr
+
+    def test_ipfix_enterprise_fields_data_files_replaced(self, cmd_tshark, capture_file, test_env, tmp_path):
+        '''A record of the table for an element replaces the records of the
+        data files for it, with its bits; one naming an enterprise replaces
+        their name. A bit of the table is added to an element of the data
+        files, and replaces a bit of the same name.'''
+        data_dir = self.ipfix_pen_data_dir(tmp_path, {
+            'example.csv': ('"32473","","example","","","",""',) + self.IPFIX_PEN_TABLE,
+        })
+        table = (
+            '"32473","","doc","","","",""',
+            '"32473","1","call","string","","",""',
+            '"32473","31","flags","unsigned16","","",""',
+            '"32473","30","manual","bit","5","",""',
+            '"32473","30","qso","bit","7","",""',
+        )
+        prefix = 'cflow.pie.doc.'
+        names = ('call', 'source', 'source.automatic', 'source.qso', 'source.manual', 'flags')
+        rows = self.ipfix_pen_fields(cmd_tshark, capture_file, test_env,
+                                     'cflow.pie.doc.call == "AB1CD" || cflow.pie.doc.source',
+                                     *(prefix + n for n in names), table=table, data_dir=data_dir)
+        # The value of source is 0x03: bit 7 is set, bit 5 isn't
+        assert rows == [['1', 'AB1CD', '', '', '', '', ''], ['2', 'AB1CD', '', '', '', '', ''],
+                        ['4', '', '0x03', 'True', 'True', 'False', '129']]
+        for gone in ('cflow.pie.example.callsign', 'cflow.pie.doc.callsign', 'cflow.pie.doc.flags16',
+                     'cflow.pie.doc.flags16.top'):
+            result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', gone,
+                                    table=table, data_dir=data_dir, check=False)
+            assert result.returncode != 0
+
+    def test_ipfix_enterprise_fields_data_files_bad_record(self, cmd_tshark, capture_file, test_env, tmp_path):
+        '''A data file stops being read at a record the table would refuse,
+        with a warning naming the file. Its records before that one, and
+        the other files, are used.'''
+        data_dir = self.ipfix_pen_data_dir(tmp_path, {
+            'a.csv': ('"32473","1","callsign","string","","",""',
+                      '"32473","2","fre.q","unsignedInteger","","",""',
+                      '"32473","3","snr","integer","","",""'),
+            'b.csv': ('"32473","7","address","ipv4Address","","",""',),
+        })
+        result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', 'frame.number == 1', '-Tfields',
+                                '-ecflow.pie.32473.callsign', '-ecflow.pie.32473.address',
+                                table=(), data_dir=data_dir)
+        assert result.stdout.split() == ['AB1CD', '192.0.2.1']
+        assert str(data_dir / 'netflow' / 'a.csv') + ": The name can't contain '.'" in result.stderr
+        result = self.ipfix_pen(cmd_tshark, capture_file, test_env, '-Y', 'cflow.pie.32473.snr',
+                                table=(), data_dir=data_dir, check=False)
+        assert result.returncode != 0
+
+    def test_ipfix_enterprise_fields_shipped(self, cmd_tshark, test_env):
+        '''The data files that come with Wireshark are read without
+        warnings.'''
+        result = subprocess.run((cmd_tshark, '-G', 'fields'), capture_output=True, encoding='utf-8',
+                                env=test_env, timeout=120, check=True)
+        assert 'IPFIX' not in result.stderr
+        assert '\tcflow.pie.pskreporter.receiverCallsign\t' in result.stdout
 
 
 class TestDissectNetlink:
@@ -128299,6 +128680,19 @@ class TestDissectPdcpNr:
         assert rows['12'][1].strip() == 'Unknown Signalling:  (SN=1   )'
         assert len(self.run(cmd_tshark, test_env, cap, '-Y', 'frame.number in {10, 11} && '
                             'nr-rrc', '-Tfields', '-eframe.number')) == 2
+
+    def test_pdcp_nr_security_count(self, cmd_tshark, capture_file, test_env):
+        '''With sequence analysis, the UE Security subtree of the PDUs after
+        the SecurityModeComplete shows the bearer, the direction and the
+        COUNT, in one pass and two passes (issue #21911).'''
+        cap = capture_file('pdcp_nr_coverage.pcap.gz')
+        for passes in ((), ('-2',)):
+            lines = self.run(cmd_tshark, test_env, cap, *passes, *self.PDCP_ONLY,
+                             '-Y', 'frame.number in {18, 19, 20, 21}', '-Tfields',
+                             '-eframe.number', '-epdcp-nr.security-config.bearer',
+                             '-epdcp-nr.security-config.direction',
+                             '-epdcp-nr.security-config.count')
+            assert lines == ['18\t0\t0\t1', '19\t0\t1\t2', '20\t0\t0\t2', '21\t0\t1\t3']
 
     def test_pdcp_nr_signalling_security(self, cmd_tshark, capture_file, test_env):
         '''UE 1: SecurityModeCommand with NEA2/NIA2 (frame 17), then
@@ -152259,6 +152653,14 @@ class TestDissectSmb2:
         stdout = subprocess.check_output(args, encoding='utf-8', env=test_env, timeout=300)
         return stdout.splitlines()
 
+    def test_smb2_response_file_name(self, cmd_tshark, capture_file, test_env):
+        '''In two passes, a GetInfo or SetInfo response, which has no
+        FileId, shows the file name of its request (issue #21912).'''
+        rows = self.fields(cmd_tshark, capture_file, test_env, 'frame.number in {14, 60}',
+                           'frame.number', 'smb2.cmd', 'smb2.filename', passes=('-2',))
+        name = 'dir\\\\file.txt@Apr 17, 2019 18:40:00.000000900'
+        assert rows == ['14\t16\t' + name, '60\t17\t' + name]
+
     def test_smb2_share_redirect_ip_loop(self, cmd_tshark, capture_file, test_env):
         '''Share redirect errors with an IP address count of 2^32 - 1 or
         2^31 - 1 over addresses of known and unknown families, from
@@ -172532,7 +172934,14 @@ class TestDissectUavcanDsdl:
                 '-euavcan_dsdl.primitive.array.size')
         tags = {int(l.split('\t')[0]): l.split('\t')[1] for l in lines}
         assert [tags[n] for n in range(19, 36)] == [str(t) for t in (0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)]
-        assert lines[1].split('\t')[2] == 'uavcan.node.id,a string value'
+        # the length takes two bytes for strings and 8-bit integers (up to 256
+        # elements), one byte for the other types
+        sizes = {int(l.split('\t')[0]): l.split('\t')[3] for l in lines}
+        assert [sizes[n] for n in (20, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34)] == [
+            '14', '2', '3', '3', '4', '2', '3', '3', '5', '2', '3', '2']
+        lines = self.fields(cmd_tshark, capture_file, test_env, '-Y', 'uavcan_dsdl.register.Value.tag == 1',
+                '-eframe.number', '-euavcan_dsdl.register.Name', '-euavcan_dsdl.primitive.String')
+        assert lines == ['20\tuavcan.node.id\ta string value', '37\t\ttext']
         lines = self.fields(cmd_tshark, capture_file, test_env,
                 '-Y', 'frame.number >= 24 && frame.number <= 31',
                 '-eframe.number', '-euavcan_dsdl.primitive.array.Integer64',
@@ -172554,14 +172963,20 @@ class TestDissectUavcanDsdl:
                 '-Y', 'uavcan_dsdl.primitive.array.Real64 || uavcan_dsdl.primitive.array.Real32 || uavcan_dsdl.primitive.array.Real16',
                 '-eframe.number')
         assert lines == ['32', '33', '34', '93']
+        # Real16 is an IEEE 754 half-precision float
+        lines = self.fields(cmd_tshark, capture_file, test_env,
+                '-Y', 'uavcan_dsdl.primitive.array.Real16 == 1.0 && uavcan_dsdl.primitive.array.Real16 == 2.0',
+                '-eframe.number')
+        assert lines == ['34']
 
     def test_uavcan_dsdl_file_services(self, cmd_tshark, capture_file, test_env):
         '''File server services: GetInfo, List, Modify, Read and Write.'''
         lines = self.fields(cmd_tshark, capture_file, test_env, '-Y', 'uavcan_dsdl.file.GetInfo.error',
                 '-eframe.number', '-euavcan_dsdl.file.GetInfo.error', '-euavcan_dsdl.file.GetInfo.size',
+                '-euavcan_dsdl.file.GetInfo.is_file_not_directory', '-euavcan_dsdl.file.GetInfo.is_link',
                 '-euavcan_dsdl.file.GetInfo.is_readable', '-euavcan_dsdl.file.GetInfo.is_writeable')
-        assert lines[:4] == ['42\t0\t4096\t1\t1', '43\t2\t8192\t0\t0', '44\t13\t16384\t1\t0',
-                             '45\t65535\t32768\t0\t1']
+        assert lines[:4] == ['42\t0\t4096\t1\t1\t1\t1', '43\t2\t8192\t0\t0\t0\t0',
+                             '44\t13\t16384\t1\t0\t1\t0', '45\t65535\t32768\t0\t1\t0\t1']
         lines = self.fields(cmd_tshark, capture_file, test_env, '-Y', 'frame.number >= 46 && frame.number <= 62',
                 '-eframe.number', '-euavcan_dsdl.file.list.entry_index', '-euavcan_dsdl.file.Modify.source',
                 '-euavcan_dsdl.file.Modify.Destination', '-euavcan_dsdl.Modify.error',

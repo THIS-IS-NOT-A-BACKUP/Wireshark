@@ -1517,6 +1517,10 @@ void WiresharkMainWindow::redissectPackets()
         main_ui_->statusBar->expertUpdate();
     }
 
+    // Packet dialogs have their own dissection, which may use fields
+    // deregistered since: replace it before the fields are freed.
+    emit redissectPacketDialogs();
+
     proto_free_deregistered_fields();
 }
 
@@ -2996,6 +3000,7 @@ void WiresharkMainWindow::openPacketDialog(bool from_reference)
                 main_ui_->preferenceEditorFrame, SLOT(editPreference(pref_t*,module_t*)));
 
         connect(this, &WiresharkMainWindow::closePacketDialogs, packet_dialog, &PacketDialog::close);
+        connect(this, &WiresharkMainWindow::redissectPacketDialogs, packet_dialog, &PacketDialog::redissect);
 
         packet_dialog->show();
     }
@@ -3949,6 +3954,7 @@ void WiresharkMainWindow::connectTelephonyMenuActions()
     connect(main_ui_->actionTelephonyORANStatistics,      &QAction::triggered, this, [=]() { statCommandOranStatistics("oran_fh_cus",NULL); });
     connect(main_ui_->actionTelephonyORANPowerStatistics,      &QAction::triggered, this, [=]() { statCommandOranPowerStatistics("oran_fh_cus",NULL); });
     //    connect(main_ui_->actionTelephonyORANStatTreeStatistics, &QAction::triggered, this, [=]() { openStatisticsTreeDialog("oran-fh-cus"); });
+    connect(main_ui_->actionTelephonyORANE2APMessages, &QAction::triggered, this, [=]() { openStatisticsTreeDialog("e2ap"); });
 
     connect(main_ui_->actionTelephonyOsmuxPacketCounter, &QAction::triggered, this, [=]() { openStatisticsTreeDialog("osmux"); });
 
@@ -3965,8 +3971,6 @@ void WiresharkMainWindow::connectTelephonyMenuActions()
     connect(main_ui_->actionTelephonyF1APMessages, &QAction::triggered, this, [=]() { openStatisticsTreeDialog("f1ap"); });
 
     connect(main_ui_->actionTelephonyNGAPMessages, &QAction::triggered, this, [=]() { openStatisticsTreeDialog("ngap"); });
-
-    connect(main_ui_->actionTelephonyE2APMessages, &QAction::triggered, this, [=]() { openStatisticsTreeDialog("e2ap"); });
 
     connect(main_ui_->actionTelephonySipFlows, &QAction::triggered, this, [=]() {
         VoipCallsDialog *dialog = VoipCallsDialog::openVoipCallsDialogSip(*this, capture_file_, packet_list_);

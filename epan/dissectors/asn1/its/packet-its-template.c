@@ -87,6 +87,7 @@
  * 2016       Certificate request     ETSI TS 102 941
  * 2017       MCD (MCDM)              ETSI TS 103 152
  * 2018       VA (VAM)                ETSI TS 103 300-3   V2.2.1 (2023-02)
+ * 2025       PAS (POIM-PA)           ETSI TS 103 916     V2.1.1 (2024-01)
  */
 
 // Applications Well Known Ports
@@ -108,6 +109,7 @@
 #define ITS_WKP_CERTIF_REQ 2016
 #define ITS_WKP_MCD        2017
 #define ITS_WKP_VA         2018
+#define ITS_WKP_PAS        2025
 
 /*
  * Prototypes
@@ -118,6 +120,7 @@ void proto_register_its(void);
 static dissector_handle_t its_handle;
 
 static expert_field ei_its_no_sub_dis;
+static expert_field ei_its_poim_trailing_data;
 
 static bool wrappedcontainers_as_extended;
 
@@ -149,6 +152,7 @@ static int proto_its_imzm;
 static int proto_its_vam;
 static int proto_addgrpc;
 static int proto_its_pim;
+static int proto_its_poim;
 static int proto_its_mim;
 static int proto_its_mvm;
 
@@ -214,6 +218,7 @@ static dissector_table_t its_version_subdissector_table;
 static dissector_table_t its_msgid_subdissector_table;
 static dissector_table_t regionid_subdissector_table;
 static dissector_table_t cpmcontainer_subdissector_table;
+static dissector_table_t poiblock_subdissector_table;
 static dissector_table_t cam_pt_activation_table;
 
 typedef struct its_private_data {
@@ -254,6 +259,17 @@ static int dissect_cpmcontainers_pdu(tvbuff_t* tvb, packet_info* pinfo, proto_tr
     // XXX What to do when region_id = noRegion? Test length is zero?
     if (!dissector_try_uint_with_data(cpmcontainer_subdissector_table, its_get_private_data(pinfo)->CpmContainerId, tvb, pinfo, tree, false, NULL))
         call_data_dissector(tvb, pinfo, tree);
+    return tvb_captured_length(tvb);
+}
+
+// V2.2.1 keeps protocolVersion and PoiType, and its blocks read as V2.1.1 often leave trailing data.
+static int dissect_poiblock_pdu(tvbuff_t* tvb, packet_info* pinfo, proto_tree* tree, void* data _U_)
+{
+    unsigned consumed = dissector_try_uint_with_data(poiblock_subdissector_table, its_get_private_data(pinfo)->PoiType, tvb, pinfo, tree, false, NULL);
+    if (!consumed)
+        call_data_dissector(tvb, pinfo, tree);
+    else if (consumed < tvb_reported_length(tvb))
+        proto_tree_add_expert_remaining(tree, pinfo, &ei_its_poim_trailing_data, tvb, consumed);
     return tvb_captured_length(tvb);
 }
 
@@ -1047,6 +1063,7 @@ void proto_register_its(void)
 
     static ei_register_info ei[] = {
     { &ei_its_no_sub_dis, { "its.no_subdissector", PI_PROTOCOL, PI_NOTE, "No subdissector found for this Message id/protocol version combination", EXPFILL }},
+    { &ei_its_poim_trailing_data, { "its.poim.trailing_data", PI_MALFORMED, PI_WARN, "Trailing data after the POI information block", EXPFILL }},
     };
 
     expert_module_t* expert_its;
@@ -1069,6 +1086,7 @@ void proto_register_its(void)
     its_msgid_subdissector_table = register_dissector_table("its.msg_id", "ITS message id", proto_its, FT_UINT32, BASE_DEC);
     regionid_subdissector_table = register_dissector_table("dsrc.regionid", "DSRC RegionId", proto_its, FT_UINT32, BASE_DEC);
     cpmcontainer_subdissector_table = register_dissector_table("cpm.container", "CPM Containers id", proto_its, FT_UINT32, BASE_DEC);
+    poiblock_subdissector_table = register_dissector_table("poim.block", "POIM PoiType", proto_its, FT_UINT32, BASE_DEC);
     cam_pt_activation_table = register_dissector_table("cam.ptat", "CAM PtActivationType", proto_its, FT_UINT32, BASE_DEC);
 
     proto_its_denm = proto_register_protocol_in_name_only("ITS message - DENM", "DENM", "its.message.denm", proto_its, FT_BYTES);
@@ -1093,6 +1111,7 @@ void proto_register_its(void)
     proto_its_vam = proto_register_protocol_in_name_only("ITS message - VAM", "VAM", "its.message.vam", proto_its, FT_BYTES);
     proto_its_imzm = proto_register_protocol_in_name_only("ITS message - IMZM", "IMZM", "its.message.imzm", proto_its, FT_BYTES);
     proto_its_pim = proto_register_protocol_in_name_only("ITS message - PIM", "PIM", "its.message.pim", proto_its, FT_BYTES);
+    proto_its_poim = proto_register_protocol_in_name_only("ITS message - POIM", "POIM", "its.message.poim", proto_its, FT_BYTES);
     proto_its_mim = proto_register_protocol_in_name_only("ITS message - MIM", "MIM", "its.message.mim", proto_its, FT_BYTES);
     proto_its_mvm = proto_register_protocol_in_name_only("ITS message - MVM", "MVM", "its.message.mvm", proto_its, FT_BYTES);
 
@@ -1118,7 +1137,7 @@ void proto_register_its(void)
 }
 
 #define BTP_SUBDISS_SZ 2
-#define BTP_PORTS_SZ   13
+#define BTP_PORTS_SZ   14
 
 #define ITS_CAM_PROT_VER 2
 #define ITS_CAM_PROT_VERv1 1
@@ -1142,11 +1161,12 @@ void proto_register_its(void)
 #define ITS_MIM_PROT_VER 1
 #define ITS_PIM_PROT_VER 2
 #define ITS_MVM_PROT_VER 1
+#define ITS_POIM_PROT_VER 1
 
 void proto_reg_handoff_its(void)
 {
     static const char *subdissector[BTP_SUBDISS_SZ] = { "btpa.port", "btpb.port" };
-    static const uint16_t ports[BTP_PORTS_SZ] = { ITS_WKP_DEN, ITS_WKP_CA, ITS_WKP_EVCSN, ITS_WKP_CHARGING, ITS_WKP_IVI, ITS_WKP_TPG, ITS_WKP_TLC_SSEM, ITS_WKP_GPC, ITS_WKP_TLC_SREM, ITS_WKP_RLT, ITS_WKP_TLM, ITS_WKP_CPS, ITS_WKP_VA };
+    static const uint16_t ports[BTP_PORTS_SZ] = { ITS_WKP_DEN, ITS_WKP_CA, ITS_WKP_EVCSN, ITS_WKP_CHARGING, ITS_WKP_IVI, ITS_WKP_TPG, ITS_WKP_TLC_SSEM, ITS_WKP_GPC, ITS_WKP_TLC_SREM, ITS_WKP_RLT, ITS_WKP_TLM, ITS_WKP_CPS, ITS_WKP_VA, ITS_WKP_PAS };
     int sdIdx, pIdx;
 
     // Register well known ports to btp subdissector table (BTP A and B)
@@ -1163,7 +1183,7 @@ void proto_reg_handoff_its(void)
     dissector_add_uint("its.msg_id", (ITS_DENM_PROT_VERv1 << 16) + ITS_DENM,        /* denm    (1) */create_dissector_handle(dissect_denmv1_DecentralizedEnvironmentalNotificationMessageV1_PDU, proto_its_denmv1));
     dissector_add_uint("its.msg_id", (ITS_CAM_PROT_VER << 16) + ITS_CAM,            /* cam     (2) */create_dissector_handle( dissect_cam_CamPayload_PDU, proto_its_cam ));
     dissector_add_uint("its.msg_id", (ITS_CAM_PROT_VERv1 << 16) + ITS_CAM,          /* cam     (2) */create_dissector_handle( dissect_camv1_CoopAwarenessV1_PDU, proto_its_camv1));
-                                                                                    /* poim    (3) */
+    dissector_add_uint("its.msg_id", (ITS_POIM_PROT_VER << 16) + ITS_POIM,          /* poim    (3) */create_dissector_handle(dissect_poim_WrappedPoiInformationBlocks_PDU, proto_its_poim));
     dissector_add_uint("its.msg_id", (ITS_SPATEM_PROT_VERv1 << 16) + ITS_SPATEM,    /*spatem   (4) */create_dissector_handle(dissect_dsrc_SPAT_PDU, proto_its_spatemv1));
     dissector_add_uint("its.msg_id", (ITS_SPATEM_PROT_VER << 16) + ITS_SPATEM,      /*spatem   (4) */create_dissector_handle( dissect_dsrc_SPAT_PDU, proto_its_spatem ));
     dissector_add_uint("its.msg_id", (ITS_MAPEM_PROT_VERv1 << 16) + ITS_MAPEM,      /* mapem   (5) */create_dissector_handle(dissect_dsrc_MapData_PDU, proto_its_mapemv1));
@@ -1191,7 +1211,7 @@ void proto_reg_handoff_its(void)
 
     dissector_add_uint("its.msg_id", (ITS_PIM_PROT_VER << 16) + ITS_PIM,            /* pim    (21) */create_dissector_handle(dissect_pim_PimPayload_PDU, proto_its_pim));
 
-    /* Missing definitions: ITS_POI, ITS_SAEM */
+    /* Missing definitions: ITS_SAEM */
 
     dissector_add_uint("dsrc.regionid", (addGrpC<<16)+Reg_ConnectionManeuverAssist, create_dissector_handle(dissect_AddGrpC_ConnectionManeuverAssist_addGrpC_PDU, proto_addgrpc ));
     dissector_add_uint("dsrc.regionid", (addGrpC<<16)+Reg_GenericLane, create_dissector_handle(dissect_AddGrpC_ConnectionTrajectory_addGrpC_PDU, proto_addgrpc ));
@@ -1215,6 +1235,8 @@ void proto_reg_handoff_its(void)
     dissector_add_uint("cpm.container", 3, create_dissector_handle(dissect_cpm_SensorInformationContainer_PDU, proto_its_cpm));
     dissector_add_uint("cpm.container", 4, create_dissector_handle(dissect_cpm_PerceptionRegionContainer_PDU, proto_its_cpm));
     dissector_add_uint("cpm.container", 5, create_dissector_handle(dissect_cpm_PerceivedObjectContainer_PDU, proto_its_cpm));
+
+    dissector_add_uint("poim.block", 1, create_dissector_handle(dissect_poim_ParkingAvailabilityBlock_PDU, proto_its_poim));
 }
 
 /*
