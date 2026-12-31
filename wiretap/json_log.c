@@ -23,7 +23,9 @@
  * are also JSON Lines. The format is not officially documented. Many of
  * their records (e.g. "last-prompt", "mode") have no timestamp, so a record
  * without one is given the timestamp of the previous record. The first
- * record must have a timestamp, or the file is not recognized.
+ * record must have a timestamp, or the file is not recognized, unless it is a
+ * Claude record (it has a "sessionId"); then the first timestamp that follows
+ * is used for the records before it.
  *
  * Only top-level timestamp keys are used, since nested objects can contain
  * unrelated ones (e.g. tool output).
@@ -61,7 +63,8 @@ static bool json_log_seek_read(wtap* wth, int64_t seek_off, wtap_rec* rec, int* 
 static void json_log_close(wtap *wth);
 
 // Maximum size of a log entry
-#define MAX_JSON_LOG_ENTRY_SIZE (100 * 1024)
+// The largest packet that can be saved in other capture file formats.
+#define MAX_JSON_LOG_ENTRY_SIZE WTAP_MAX_PACKET_SIZE_STANDARD
 #define JSON_LOG_READ_CHUNK_SIZE 4096
 #define START_TOKENS 25
 
@@ -249,6 +252,26 @@ wtap_open_return_val json_log_open(wtap *wth, int *err, char **err_info _U_)
 
     nstime_t ts = get_entry_timestamp(log_data, entry_size);
     int64_t entry_offset = log_data - log_buf;
+
+    /*
+     * Claude Code transcripts often start with records that have no
+     * timestamp (api-request-route, relocated, ...). If this looks like
+     * one, use the first timestamp that follows within what we read; the
+     * records before it get that timestamp too.
+     */
+    if (nstime_is_zero(&ts) && entry_size > 0 &&
+        g_strstr_len(log_data, (ssize_t)entry_size, "\"sessionId\"") != NULL) {
+        const char *next = log_data + entry_size;
+        while (nstime_is_zero(&ts) && next < log_end) {
+            next += skip_ws(next, log_end);
+            size_t next_size = json_object_size(next, log_end);
+            if (next_size == 0) {
+                break;
+            }
+            ts = get_entry_timestamp(next, next_size);
+            next += next_size;
+        }
+    }
     g_free(log_buf);
 
     if (nstime_is_zero(&ts)) {
